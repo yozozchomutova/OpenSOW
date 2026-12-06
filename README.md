@@ -1,38 +1,18 @@
+<img width="64" height="64" alt="image" src="https://github.com/user-attachments/assets/571613f7-47f6-470a-9142-3ddc300d4aef" />
+
 # OpenSOW
-An open source game based on State Of War : Warmonger. Retro-styled RTS game about capturing buildings and wiping out whole enemy base...
+An open source game based on State Of War : Warmonger. Retro-styled RTS game. Fast paced tactical game with huge explosions and massive combats. 
 
 # Install
-Download latest release and drop .exe into your main game folder. You need to have own copy of the game, you can get it here:
+Download latest release and drop .exe + /OpenSOWData/ folder into your main game folder. You need to have bought own copy of the game, CD or you can get it here:
 https://store.steampowered.com/app/748040/State_of_War_Warmonger_%E8%93%9D%E8%89%B2%E8%AD%A6%E6%88%92_Classic_2000/
 
-Launch .exe.
+Launch OpenSOW.exe and press build assets, it will take 1-2 mins. Once finish message shows, you're ready to launch.<br>
+In settings change "UI Layout" if Credits/Research numbers are off. And bind turrets to 1-5, if you dont like new bindings (1-5 are now used for unit groups).
 
 Supported versions: 
 - 1.3 (CD)
 - 1.6 (Steam)
-
-# Progress
-Quick summary: Core gameplay mechanics are fully working, there are just UI differences and artifacts that need to be solved.
-
-| Feature | Progress | Notes |
-| - | - | - |
-| Loading screen | 100% | |
-| Main Menu | 80% | Differences with 1.3V and 1.6v data |
-| Settings | 90% | Temporary custom UI |
-| Tutorial | 15% | |
-| Briefing | 90% | Temporary custom UI, slight glitches |
-| Load level | 95% | Sometimes gives false error -> Press ESC to ignore it and load level. |
-| Save+Load game | 95% | Slight UI differences |
-| Network game | 15% | |
-| Game UI | 100% | Slight UI glitches can occur |
-| Enemy AI | 100% | |
-| Units moving/shooting | 100% | |
-| Airforce mechanics | 100% | |
-| Buildings | 100% | |
-| Win/Lose mechanics | 100% | |
-| Win/Lose screen+stats | 100% | |
-| Intro/Outro videos | 5% | |
-| Level videos | 90% | Wrong sizing/position |
 
 # Improvements over original
 Compability:
@@ -41,17 +21,49 @@ Compability:
 
 Better controls:
 - Advancer automatic repeated repairs
-- Advancer reinitiates upgrading once upgrading finished.
+- Advancer continues upgrading once upgrading level finished (and if available).
 - Queue units commands while holding SHIFT
 - Option to shut annoying "Advancer disengaged"
-- New shortcut: SHIFT + 1-5 selects airforce.
+- Option to change bindings in settings.
+- New shortcut: SHIFT + E-U selects airforce.
+- New shortcut: 1-5 Select unit group. Hold CTRL + 1-5 to store selected units into group
+- New shortcut: CTRL + W select same unit types visible on screen.
 
 Enemy AI:
 - Enemy AI uses meteor storm and carryall airforces.
 
+Graphics:
+- Long meteorites fall
+- Unit destinations - you see tile spot they're moving towards / targeted unit / upgrading/repairing unit for advancer.
+
 # Known bugs
-- Satellite protection label missing
-- Credits/Resarch numbers slightly off on 1.6V dataset.
+- CPU rendering, will be fixed after code rewrite.
+- Satellite protection label.
+- Turrets explode more than they should.
+
+# Project progress
+Quick summary: Core gameplay mechanics are fully working, there are just UI differences and artifacts that need to be solved.
+
+| Feature | Progress | Notes |
+| - | - | - |
+| Loading screen | 100% | |
+| Main Menu | 90% | Differences with 1.3V and 1.6v data |
+| Settings | 90% | Temporary custom UI |
+| Tutorial | 15% | Might skip |
+| Briefing | 90% | Temporary custom UI, slight glitches |
+| Load level | 95% | Sometimes gives false error -> Press ESC to ignore it and load level. |
+| Save+Load game | 95% | Slight UI differences |
+| Network game | 15% | |
+| Game UI | 100% | Slight UI glitches can occur |
+| Enemy AI | 100% | |
+| Units moving/shooting | 99% | |
+| Airforce mechanics | 100% | |
+| Buildings | 100% | |
+| Win/Lose mechanics | 100% | |
+| Win/Lose screen+stats | 100% | |
+| Intro/Outro videos | 5% | Might skip |
+| Level videos | 90% | Wrong sizing/position |
+| Multi-language support | 20% | Only czech (CD) and English (Steam) |
 
 # Special ruleset by level (hardcoded)
 | Level | Rulesets |
@@ -67,9 +79,11 @@ Enemy AI:
 <i>All of this is in MissionLogic.cpp unless a different file is linked. The convoy order blocks are in Unit.cpp:1882 and PlayerInput.cpp:284, and the units-only AI targeting is in ComputerPlayer.cpp:589.</i>
 
 # Modding
-Fully supported
+Will be supported soon.<br>
+Assets like Textures/Sounds/Levels can be already changed.
 
-# Building
+# Building code
+Code gets released after refactor and cleaning the most of messy code.
 Requirements:
 - Visual Studio 2019/2022
 - Windows SDK 10.0

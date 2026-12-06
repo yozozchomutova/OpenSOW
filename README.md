@@ -14,7 +14,7 @@ Supported versions:
 - 1.3 (CD)
 - 1.6 (Steam)
 
-# Improvements over original
+# Additional features
 Compability:
 - Fully DirectX11 supported (Windows 10/11, Linux/MacOS possible with translation layers)
 - Modern libraries for input, sound, JPEG parsing, MPG handling,...
@@ -33,7 +33,7 @@ Enemy AI:
 - Enemy AI uses meteor storm and carryall airforces.
 
 Graphics:
-- Long meteorites fall
+- Meteorites off-screen spawn and faster fall
 - Unit destinations - you see tile spot they're moving towards / targeted unit / upgrading/repairing unit for advancer.
 
 # Known bugs

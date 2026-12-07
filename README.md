@@ -85,7 +85,7 @@ Assets like Textures/Sounds/Levels can be already changed.
 # Building code
 Code gets released after refactor and cleaning the most of messy code.
 Requirements:
-- Visual Studio 2019/2022
+- Visual Studio 2022
 - Windows SDK 10.0
 - Visual studio installer -> Desktop development with C++, Game development with C++ (DirectX 11)
 

@@ -38,7 +38,16 @@ int AfxMessageBox(const char* text, UINT type)
     return MessageBoxA(owner, text, theApp.m_exeName, type);
 }
 
-// Log to debugger and OpenSOWData\SOWApp_log.txt (file kept open: reopening per line hitches)
+static FILE* s_log = NULL;
+
+// Create OpenSOWData and start a fresh OpenSOWData\OpenSOW_Log.txt
+static void OpenLogFile()
+{
+    CreateDirectoryA(g_strCDRoot, NULL);
+    s_log = fopen(g_strCDRoot + "OpenSOW_Log.txt", "w");
+}
+
+// Log to debugger and OpenSOWData\OpenSOW_Log.txt (kept open: reopening per line hitches)
 void SowLog(const char* fmt, ...)
 {
     char buf[1024];
@@ -49,9 +58,6 @@ void SowLog(const char* fmt, ...)
     va_end(ap);
     OutputDebugStringA(buf);
     OutputDebugStringA("\n");
-    static FILE* s_log = NULL;
-    if (!s_log && !g_strCDRoot.IsEmpty())
-        s_log = fopen(g_strCDRoot + "SOWApp_log.txt", "a");
     if (s_log) {
         fprintf(s_log, "[%8lu] %s\n", GetTickCount(), buf);
         fflush(s_log);
@@ -185,19 +191,12 @@ CString SowIniPath()     { return SowConfigDir() + "SOWApp.ini"; }
 
 BOOL COpenSOWApp::InitInstance()
 {
+    if (!LocateGameFolder()) g_strCDRoot = ExeDir() + "\\OpenSOWData\\";
+    OpenLogFile();
     ParseOptions();
     m_bActive  = false;
     g_bStarted = true;
 
-    bool haveFolder = LocateGameFolder();
-    SowLog("---- OpenSOW start, OpenSOWData: %s%s", haveFolder ? (LPCSTR)g_strCDRoot : "(not found)",
-           haveFolder && !m_bAssetsReady ? " (not built yet)" : "");
-    if (!haveFolder) {
-        AfxMessageBox("Game data not found.\n\nThe OpenSOWData folder must be in the game's folder or "
-                      "one of its parent folders. To create it, put the original Data folder there and "
-                      "use \"Build assets\" in the launcher.", MB_OK | MB_ICONERROR);
-        return FALSE;
-    }
     if (!m_bAssetsReady && g_opt.noLauncher) {
         AfxMessageBox("OpenSOWData has not been built yet.\n\nStart the game without -nolauncher and "
                       "use \"Build assets\".", MB_OK | MB_ICONERROR);

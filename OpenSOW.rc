@@ -1,7 +1,6 @@
 // Microsoft Visual C++ generated resource script.
 //
 #include "resource.h"
-#include "winres.h"
 /////////////////////////////////////////////////////////////////////////////
 // Neutral resources
 
@@ -17,6 +16,14 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
 128                     ICON                    "sow.ico"
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// RCDATA
+//
+
+129                     RCDATA                  "LauncherBcg.jpg"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -37,8 +44,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,0,0,0
- PRODUCTVERSION 2,0,0,0
+ FILEVERSION 3,0,0,0
+ PRODUCTVERSION 3,0,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -54,11 +61,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "OpenSOW"
-            VALUE "FileVersion", "2.0.0.0"
+            VALUE "FileVersion", "3.0.0.0"
             VALUE "InternalName", "OpenSOW.exe"
             VALUE "OriginalFilename", "OpenSOW.exe"
             VALUE "ProductName", "OpenSOW"
-            VALUE "ProductVersion", "2.0.0.0"
+            VALUE "ProductVersion", "3.0.0.0"
         END
     END
     BLOCK "VarFileInfo"

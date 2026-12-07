@@ -233,6 +233,7 @@
     <ResourceCompile Include="OpenSOW.rc" />
   </ItemGroup>
   <ItemGroup>
+    <Image Include="LauncherBcg.jpg" />
     <Image Include="sow.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

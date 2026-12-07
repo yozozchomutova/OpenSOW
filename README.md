@@ -4,7 +4,7 @@
 An open source game based on State Of War : Warmonger. Retro-styled RTS game. Fast paced tactical game with huge explosions and massive combats. 
 
 # Install
-Download latest release and drop .exe + /OpenSOWData/ folder into your main game folder. You need to have bought own copy of the game, CD or you can get it here:
+Download <a href="https://github.com/yozozchomutova/OpenSOW/releases">latest release here</a>. And drop .exe + /OpenSOWData/ folder into your main game folder. You need to have bought own copy of the game, CD or you can get it here:
 https://store.steampowered.com/app/748040/State_of_War_Warmonger_%E8%93%9D%E8%89%B2%E8%AD%A6%E6%88%92_Classic_2000/
 
 Launch OpenSOW.exe and press build assets, it will take 1-2 mins. Once finish message shows, you're ready to launch.<br>

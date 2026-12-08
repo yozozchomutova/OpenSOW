@@ -19,28 +19,21 @@ Compability:
 - Fully DirectX11 supported (Windows 10/11, Linux/MacOS possible with translation layers)
 - Modern libraries for input, sound, JPEG parsing, MPG handling,...
 
-Better controls:
-- Advancer automatic repeated repairs
-- Advancer continues upgrading once upgrading level finished (and if available).
-- Queue units commands while holding SHIFT
-- Option to shut annoying "Advancer disengaged"
+QOL:
+- Advancer: repeated repairs, auto-upgrade
+- Queue units order multiple commands while holding SHIFT
 - Option to change bindings in settings.
-- New shortcut: SHIFT + E-U selects airforce.
-- New shortcut: 1-5 Select unit group. Hold CTRL + 1-5 to store selected units into group
-- New shortcut: CTRL + W select same unit types visible on screen.
+- New shortcuts: Quick send airforce, unit groups, 
 
 Enemy AI:
 - Enemy AI uses meteor storm and carryall airforces.
 
 Graphics:
-- Meteorites off-screen spawn and faster fall
-- Unit destinations - you see tile spot they're moving towards / targeted unit / upgrading/repairing unit for advancer.
+- Better looking meteors
 
 # Known bugs
 - CPU rendering, will be fixed after code rewrite.
-- Satellite protection label.
-- Turrets explode more than they should.
-
+  
 # Project progress
 Quick summary: Core gameplay mechanics are fully working, there are just UI differences and artifacts that need to be solved.
 
@@ -64,6 +57,7 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 | Intro/Outro videos | 5% | Might skip |
 | Level videos | 90% | Wrong sizing/position |
 | Multi-language support | 20% | Only czech (CD) and English (Steam) |
+| GPU Render rewrite | 2% |
 
 # Special ruleset by level (hardcoded)
 | Level | Rulesets |
@@ -81,6 +75,17 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 # Modding
 Will be supported soon.<br>
 Assets like Textures/Sounds/Levels can be already changed.
+
+# Modding API
+API is library with set of functions, allowing you to modify game logic.
+| Feature | Progress |
+| - | - |
+| Mod management | 0% |
+| Lifecycle functions | 0% |
+| Unit functions | 0% |
+| Buildings functions | 0% |
+| Airforces functions | 0% |
+| Enemy AI functions | 0% |
 
 # Building code
 Code gets released after refactor and cleaning the most of messy code.

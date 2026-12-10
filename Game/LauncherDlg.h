@@ -1,4 +1,4 @@
-// LauncherDlg.h - start window: background image, four text buttons, version
+// LauncherDlg.h - start window: background image, four text buttons, GPU choice, version
 #pragma once
 #include "SowCommon.h"
 
@@ -22,11 +22,14 @@ private:
     int  HitTest(POINT pt) const;
     void StartBuild();                               // confirm, then build on a worker thread
     void OnBuildDone();
+    void InitGpuList();
+    void OnGpuChanged();
 
     HWND    m_hWnd  = NULL;
     HBITMAP m_bg    = NULL;
     HFONT   m_font  = NULL;
     HFONT   m_small = NULL;
+    HWND    m_gpu   = NULL;                          // GPU drop-down list
     RECT    m_btn[BTN_COUNT] = {};
     int     m_hover = -1;
     bool    m_tracking = false;

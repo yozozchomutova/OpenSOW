@@ -4,6 +4,7 @@
 #include "OpenSOWApp.h"
 #include "Sound.h"
 #include "AssetBuilder.h"
+#include "Renderer.h"
 #include <windowsx.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -14,11 +15,14 @@ using Microsoft::WRL::ComPtr;
 
 #define IDR_LAUNCHER_BG   129
 #define WM_APP_BUILD_DONE (WM_APP + 1)
+#define IDC_GPU           1001
 
 static const int   kWndW = 616, kWndH = 353;
 static const char* kClick = "data\\sounds\\sfx\\cinky2\\tt-click.wav";
 static const char* kLabels[] = { "LAUNCH", "BUILD ASSETS", "GITHUB", "EXIT" };
 static const char* kGithubUrl = "https://github.com/yozozchomutova/OpenSOW/tree/main";
+static const char* kGpuAuto = "Auto (high performance)";
+static const RECT  kGpuRect = { kWndW - 266, kWndH - 28, kWndW - 6, kWndH - 6 };
 
 // Embedded RCDATA image (jpg/png/bmp) -> 32-bit top-down DIB section
 static HBITMAP LoadImageResource(int id)
@@ -127,6 +131,7 @@ INT_PTR CALLBACK CLauncherDlg::DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_BUILD_DONE: self->OnBuildDone(); return TRUE;
     case WM_CLOSE:       if (!self->m_building) EndDialog(h, IDCANCEL); return TRUE;
     case WM_COMMAND:
+        if (LOWORD(wp) == IDC_GPU && HIWORD(wp) == CBN_SELCHANGE) { self->OnGpuChanged(); return TRUE; }
         if (LOWORD(wp) != IDOK && LOWORD(wp) != IDCANCEL) return FALSE;
         if (!self->m_building) EndDialog(h, LOWORD(wp));
         return TRUE;
@@ -154,6 +159,8 @@ void CLauncherDlg::OnInit()
     m_bg    = LoadImageResource(IDR_LAUNCHER_BG);
     m_font  = MakeFont(40, FW_BOLD, ANTIALIASED_QUALITY, "Arial");
     m_small = MakeFont(11, FW_NORMAL, CLEARTYPE_QUALITY, "Segoe UI");
+
+    InitGpuList();
 
     const int w = 420, h = 56, gap = 2, x = (kWndW - w) / 2;
     for (int i = 0, y = 96; i < BTN_COUNT; ++i, y += h + gap)
@@ -206,6 +213,8 @@ void CLauncherDlg::OnPaint()
     SelectObject(buf, m_small);
     RECT vr = { 6, kWndH - 20, kWndW / 2, kWndH - 4 };
     DrawShadowText(buf, "v" SOW_PROJECT_VERSION, vr, DT_LEFT | DT_BOTTOM | DT_SINGLELINE, RGB(220, 220, 220), 1);
+    RECT gr = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.left - 6, kGpuRect.bottom };
+    DrawShadowText(buf, "GPU", gr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, RGB(220, 220, 220), 1);
     SelectObject(buf, oldFont);
 
     BitBlt(dc, 0, 0, kWndW, kWndH, buf, 0, 0, SRCCOPY);
@@ -284,4 +293,31 @@ void CLauncherDlg::OnBuildDone()
     InvalidateRect(m_hWnd, NULL, FALSE);
     const CString text = (m_buildOk ? "Assets built successfully.\n\n" : "Building assets failed.\n\n") + m_buildMsg;
     MessageBoxA(m_hWnd, text, "Build assets", MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
+}
+
+// GPU used by the game: [Display] Gpu in SOWApp.ini, empty = high performance GPU
+void CLauncherDlg::InitGpuList()
+{
+    SetWindowLongA(m_hWnd, GWL_STYLE, GetWindowLongA(m_hWnd, GWL_STYLE) | WS_CLIPCHILDREN);
+    m_gpu = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST,
+                            kGpuRect.left, kGpuRect.top, kGpuRect.right - kGpuRect.left, 200,
+                            m_hWnd, (HMENU)IDC_GPU, theApp.m_hInstance, NULL);
+    SendMessageA(m_gpu, WM_SETFONT, (WPARAM)m_small, FALSE);
+    char cur[256] = {};
+    GetPrivateProfileStringA("Display", "Gpu", "", cur, sizeof cur, SowIniPath());
+    SendMessageA(m_gpu, CB_ADDSTRING, 0, (LPARAM)kGpuAuto);
+    int sel = 0;
+    for (const std::string& name : Gfx::Adapters()) {
+        const int i = (int)SendMessageA(m_gpu, CB_ADDSTRING, 0, (LPARAM)name.c_str());
+        if (name == cur) sel = i;
+    }
+    SendMessageA(m_gpu, CB_SETCURSEL, sel, 0);
+}
+
+void CLauncherDlg::OnGpuChanged()
+{
+    const int sel = (int)SendMessageA(m_gpu, CB_GETCURSEL, 0, 0);
+    char name[256] = {};
+    if (sel > 0) SendMessageA(m_gpu, CB_GETLBTEXT, sel, (LPARAM)name);
+    WritePrivateProfileStringA("Display", "Gpu", name, SowIniPath());
 }

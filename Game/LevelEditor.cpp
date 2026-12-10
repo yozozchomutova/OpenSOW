@@ -1,0 +1,292 @@
+// LevelEditor.cpp - level editor screen, see LevelEditor.h
+#include "LevelEditor.h"
+#include "TextUi.h"
+#include "JpegLoader.h"
+#include "CoreInit.h"
+#include "OpenSOWApp.h"
+#include "GameFrame.h"
+#include "SowGlobals.h"
+#include <cmath>
+#include <cstdio>
+#include <memory>
+
+EditorLevel g_editorLevel;
+
+using namespace UiStyle;
+
+static const int kBarH = 44, kTabsW = 190, kPanelW = 380, kTabH = 34;
+static const float kMinZoom = 0.02f, kMaxZoom = 4.f;
+
+static std::vector<std::unique_ptr<CLevelEditorWindow>> s_windows;
+static bool s_defaultsAdded = false;
+static int  s_active = 0;
+static EditorMapView s_view;
+static Gfx::Texture* s_mapTex;
+static bool s_fitPending = true;                      // fit the view once the map area is known
+static bool s_panning = false;
+static int  s_lastMX = 0, s_lastMY = 0;
+
+// ---- map view ----
+RECT EditorMapView::TileRect(int tx, int ty) const
+{
+    return RECT{ ToScreenX((float)tx * kEditorTilePx), ToScreenY((float)ty * kEditorTilePx),
+                 ToScreenX((float)(tx + 1) * kEditorTilePx), ToScreenY((float)(ty + 1) * kEditorTilePx) };
+}
+
+bool EditorMapView::MouseInside() const
+{
+    return TextUi_Hit(area, g_mouse.x, g_mouse.y);
+}
+
+bool EditorMapView::MouseTile(int& tx, int& ty) const
+{
+    if (!MouseInside()) return false;
+    tx = (int)std::floor(ToLevelX(g_mouse.x) / kEditorTilePx);
+    ty = (int)std::floor(ToLevelY(g_mouse.y) / kEditorTilePx);
+    return tx >= 0 && ty >= 0 && tx < g_editorLevel.tilesW && ty < g_editorLevel.tilesH;
+}
+
+void EditorMapView::VisibleTiles(int& x0, int& y0, int& x1, int& y1) const
+{
+    x0 = max(0, (int)std::floor(ToLevelX(area.left) / kEditorTilePx));
+    y0 = max(0, (int)std::floor(ToLevelY(area.top) / kEditorTilePx));
+    x1 = min(g_editorLevel.tilesW, (int)std::floor(ToLevelX(area.right) / kEditorTilePx) + 1);
+    y1 = min(g_editorLevel.tilesH, (int)std::floor(ToLevelY(area.bottom) / kEditorTilePx) + 1);
+}
+
+static void FitView()
+{
+    const EditorLevel& L = g_editorLevel;
+    const float aw = (float)(s_view.area.right - s_view.area.left);
+    const float ah = (float)(s_view.area.bottom - s_view.area.top);
+    if (L.imageW <= 0 || L.imageH <= 0 || aw <= 0 || ah <= 0) return;
+    s_view.zoom = max(kMinZoom, min(kMaxZoom, 0.95f * min(aw / L.imageW, ah / L.imageH)));
+    s_view.originX = L.imageW / 2.f - aw / 2.f / s_view.zoom;
+    s_view.originY = L.imageH / 2.f - ah / 2.f / s_view.zoom;
+}
+
+// ---- windows ----
+void LevelEditor_AddWindow(CLevelEditorWindow* w)
+{
+    if (w) s_windows.emplace_back(w);
+}
+
+// Default windows first, then any added by mods before the editor opened
+static void EnsureWindows()
+{
+    if (s_defaultsAdded) return;
+    s_defaultsAdded = true;
+    auto added = std::move(s_windows);
+    s_windows.clear();
+    RegisterDefaultEditorWindows();
+    for (auto& w : added) s_windows.push_back(std::move(w));
+}
+
+static void SelectWindow(int i)
+{
+    if (i == s_active || i < 0 || i >= (int)s_windows.size()) return;
+    s_windows[s_active]->OnClose();
+    s_active = i;
+    s_windows[s_active]->OnOpen();
+}
+
+// ---- level ----
+void LevelEditor_NewLevel()
+{
+    const int revision = g_editorLevel.revision;
+    g_editorLevel = EditorLevel();
+    g_editorLevel.revision = revision + 1;
+    Gfx::FreeTexture(s_mapTex);
+}
+
+bool LevelEditor_ImportMap(const char* path, std::string& error)
+{
+    std::vector<uint8_t> bytes;
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "rb") != 0 || !f) { error = "Cannot open the file"; return false; }
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size > 0) {
+        bytes.resize(size);
+        if (fread(bytes.data(), 1, size, f) != (size_t)size) bytes.clear();
+    }
+    fclose(f);
+
+    std::vector<DWORD> px;
+    int w = 0, h = 0;
+    if (bytes.empty() || !DecodeJpegBgra(bytes.data(), (int)bytes.size(), px, w, h)) {
+        error = "Not a valid JPEG image";
+        return false;
+    }
+    if (w < kEditorTilePx || h < kEditorTilePx || w > 16384 || h > 16384) {
+        error = "Image must be 32 to 16384 px wide and high";
+        return false;
+    }
+
+    // keep the tiles that still fit, drop units outside
+    EditorLevel& L = g_editorLevel;
+    const int tw = (w + kEditorTilePx - 1) / kEditorTilePx, th = (h + kEditorTilePx - 1) / kEditorTilePx;
+    std::vector<uint8_t> tiles((size_t)tw * th, 0);
+    for (int y = 0; y < min(th, L.tilesH); ++y)
+        for (int x = 0; x < min(tw, L.tilesW); ++x)
+            tiles[(size_t)y * tw + x] = L.tiles[(size_t)y * L.tilesW + x];
+    if (w != L.imageW || h != L.imageH) L.overlay.assign((size_t)w * h, 0);
+    for (size_t i = L.units.size(); i-- > 0;)
+        if (L.units[i].tileX >= tw || L.units[i].tileY >= th) L.units.erase(L.units.begin() + i);
+
+    L.mapJpg = std::move(bytes);
+    L.imageW = w;
+    L.imageH = h;
+    L.tilesW = tw;
+    L.tilesH = th;
+    L.tiles = std::move(tiles);
+    ++L.revision;
+
+    Gfx::FreeTexture(s_mapTex);
+    s_mapTex = Gfx::CreateTextureBGRA(px.data(), w, h);
+    FitView();
+    return true;
+}
+
+// Terrain texture, rebuilt from the JPEG after a device reset or on return to the editor
+static void EnsureMapTexture()
+{
+    const EditorLevel& L = g_editorLevel;
+    if (L.mapJpg.empty() || Gfx::IsValid(s_mapTex)) return;
+    Gfx::FreeTexture(s_mapTex);
+    std::vector<DWORD> px;
+    int w = 0, h = 0;
+    if (DecodeJpegBgra(L.mapJpg.data(), (int)L.mapJpg.size(), px, w, h))
+        s_mapTex = Gfx::CreateTextureBGRA(px.data(), w, h);
+}
+
+// ---- frame ----
+static bool KeyDown(BYTE dik) { return (g_keys[dik] & 0x80) != 0; }
+
+static bool BarButton(const RECT& r, const char* text)
+{
+    const bool hover = TextUi_Hit(r, g_mouse.x, g_mouse.y);
+    TextUi_Box(r, hover ? Hover : Widget, Edge);
+    Gfx::Text(text, r, Font, Text, DT_CENTER);
+    return hover && g_mouse.clicked;
+}
+
+static void UpdateMapView(CLevelEditorWindow* win)
+{
+    const int mx = g_mouse.x, my = g_mouse.y;
+    const bool inside = s_view.MouseInside();
+
+    // wheel: zoom around the cursor
+    if (inside && g_mouse.wheel) {
+        const float lx = s_view.ToLevelX(mx), ly = s_view.ToLevelY(my);
+        s_view.zoom = max(kMinZoom, min(kMaxZoom, s_view.zoom * std::pow(1.25f, (float)g_mouse.wheel)));
+        s_view.originX = lx - (mx - s_view.area.left) / s_view.zoom;
+        s_view.originY = ly - (my - s_view.area.top) / s_view.zoom;
+    }
+
+    // arrows: pan
+    const float step = 900.f * max(0, g_ticks) / 60.f / s_view.zoom;
+    if (KeyDown(DIK_LEFT))  s_view.originX -= step;
+    if (KeyDown(DIK_RIGHT)) s_view.originX += step;
+    if (KeyDown(DIK_UP))    s_view.originY -= step;
+    if (KeyDown(DIK_DOWN))  s_view.originY += step;
+
+    // space + left drag: pan
+    const bool space = KeyDown(DIK_SPACE);
+    if (space && inside && g_mouse.clicked) s_panning = true;
+    if (!g_mouse.down) s_panning = false;
+    if (s_panning) {
+        s_view.originX -= (mx - s_lastMX) / s_view.zoom;
+        s_view.originY -= (my - s_lastMY) / s_view.zoom;
+    }
+    s_lastMX = mx;
+    s_lastMY = my;
+
+    if (inside && !space && !s_panning && g_editorLevel.HasMap()) win->OnMapInput(s_view);
+}
+
+static void DrawMapView(CLevelEditorWindow* win)
+{
+    const EditorLevel& L = g_editorLevel;
+    const RECT& a = s_view.area;
+    if (!L.HasMap()) {
+        Gfx::Text("No map yet: open the Map window and import a .jpg", a, Font + 2, Dim, DT_CENTER);
+        return;
+    }
+    const RECT img = { s_view.ToScreenX(0), s_view.ToScreenY(0),
+                       s_view.ToScreenX((float)L.imageW), s_view.ToScreenY((float)L.imageH) };
+    EnsureMapTexture();
+    if (Gfx::IsValid(s_mapTex)) Gfx::Draw(s_mapTex, img);
+    win->OnMapDraw(s_view);
+
+    // status line
+    char line[160];
+    int tx = 0, ty = 0, n = 0;
+    if (s_view.MouseTile(tx, ty)) n = sprintf_s(line, "Tile %d, %d    ", tx, ty);
+    sprintf_s(line + n, sizeof line - n, "Zoom %d%%    Wheel: zoom   Arrows / Space+drag: pan",
+              (int)(s_view.zoom * 100 + 0.5f));
+    const RECT status = { a.left, a.bottom - 24, a.right, a.bottom };
+    Gfx::Fill(status, Gfx::Rgba(0x11, 0x11, 0x11, 200));
+    Gfx::Text(line, RECT{ status.left + Pad, status.top, status.right, status.bottom }, Font - 2, Dim, DT_LEFT);
+}
+
+static void Leave()
+{
+    if (!s_windows.empty()) s_windows[s_active]->OnClose();
+    Gfx::FreeTexture(s_mapTex);
+    s_fitPending = true;
+    SetGameState(28);
+}
+
+void LevelEditor_StateHandler()
+{
+    if (g_49FBAC) {                                    // first frame
+        g_49FBAC = false;
+        if (!theApp.GetGameFrame()->UpdateRenderSize()) return;
+        SetFrameEvent();
+        EnsureWindows();
+        if (s_windows.empty()) { SetGameState(28); return; }
+        s_active = max(0, min((int)s_windows.size() - 1, s_active));
+        s_windows[s_active]->OnOpen();
+    }
+
+    const RECT full  = { 0, 0, g_screenW, g_screenH };
+    const RECT bar   = { 0, 0, g_screenW, kBarH };
+    const RECT tabs  = { 0, kBarH, kTabsW, g_screenH };
+    const RECT panel = { g_screenW - kPanelW, kBarH, g_screenW, g_screenH };
+    s_view.area = { kTabsW, kBarH, g_screenW - kPanelW, g_screenH };
+    if (s_fitPending) { s_fitPending = false; FitView(); }
+
+    CLevelEditorWindow* win = s_windows[s_active].get();
+    Gfx::Fill(full, Gfx::Rgba(0x11, 0x11, 0x11), Gfx::BLEND_OPAQUE);
+    UpdateMapView(win);
+    DrawMapView(win);
+
+    // panels on top of the map
+    TextUi_Box(bar, Panel, Edge);
+    char title[300];
+    sprintf_s(title, "LEVEL EDITOR  -  %s", g_editorLevel.name.c_str());
+    Gfx::Text(title, RECT{ Pad * 2, 0, g_screenW / 2, kBarH }, Font + 3, Accent, DT_LEFT | DT_END_ELLIPSIS);
+    const int bw = 150, bh = kBarH - 12;
+    const RECT backBtn   = TextUi_Rect(g_screenW - Pad - bw, 6, bw, bh);
+    const RECT exportBtn = TextUi_Rect(backBtn.left - Pad - bw, 6, bw, bh);
+    if (BarButton(exportBtn, "Export level")) {
+        // blank for now: will write g_editorLevel as .sowlvl (SowLevel.h)
+    }
+    const bool leave = BarButton(backBtn, "Back to menu");
+
+    TextUi_Box(tabs, Panel, Edge);
+    for (int i = 0; i < (int)s_windows.size(); ++i) {
+        const RECT r = TextUi_Rect(Pad, kBarH + Pad + i * (kTabH + 4), kTabsW - 2 * Pad, kTabH);
+        const bool hover = TextUi_Hit(r, g_mouse.x, g_mouse.y);
+        TextUi_Box(r, i == s_active ? Active : hover ? Hover : Widget, Edge);
+        Gfx::Text(s_windows[i]->Title(), RECT{ r.left + Pad, r.top, r.right - 4, r.bottom },
+                  Font, Text, DT_LEFT | DT_END_ELLIPSIS);
+        if (hover && g_mouse.clicked) SelectWindow(i);
+    }
+
+    s_windows[s_active]->Run(panel);
+
+    if (leave || KeyDown(DIK_ESCAPE)) Leave();
+}

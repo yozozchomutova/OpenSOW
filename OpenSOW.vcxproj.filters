@@ -48,6 +48,12 @@
     <ClCompile Include="Game\Intro.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\BinJson.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\SowLevel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Game\JpegLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -67,6 +73,15 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\MainMenu.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\LevelEditor.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\LevelEditorWindows.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\UiWindow.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\MissionLogic.cpp">
@@ -132,6 +147,9 @@
     <ClCompile Include="Game\Unit.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\UnitMuzzleData.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Game\WinLose.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -173,6 +191,12 @@
     <ClInclude Include="Game\Intro.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="Game\BinJson.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\SowLevel.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="Game\JpegLoader.h">
       <Filter>Source Files</Filter>
     </ClInclude>
@@ -195,6 +219,12 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\MainMenu.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\LevelEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\UiWindow.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\MfcLite.h">

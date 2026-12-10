@@ -138,6 +138,8 @@
   <ItemGroup>
     <ClCompile Include="Game\Aircraft.cpp" />
     <ClCompile Include="Game\AssetBuilder.cpp" />
+    <ClCompile Include="Game\BinJson.cpp" />
+    <ClCompile Include="Game\SowLevel.cpp" />
     <ClCompile Include="Game\Briefing.cpp" />
     <ClCompile Include="Game\Building.cpp" />
     <ClCompile Include="Game\ComputerPlayer.cpp" />
@@ -154,6 +156,9 @@
     <ClCompile Include="Game\LoadingScreen.cpp" />
     <ClCompile Include="Game\LoadMission.cpp" />
     <ClCompile Include="Game\MainMenu.cpp" />
+    <ClCompile Include="Game\LevelEditor.cpp" />
+    <ClCompile Include="Game\LevelEditorWindows.cpp" />
+    <ClCompile Include="Game\UiWindow.cpp" />
     <ClCompile Include="Game\MissionLogic.cpp" />
     <ClCompile Include="Game\OpenData.cpp" />
     <ClCompile Include="Game\Options.cpp" />
@@ -175,6 +180,7 @@
     <ClCompile Include="Game\Surface.cpp" />
     <ClCompile Include="Game\UiButton.cpp" />
     <ClCompile Include="Game\Unit.cpp" />
+    <ClCompile Include="Game\UnitMuzzleData.cpp" />
     <ClCompile Include="Game\WinLose.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -190,6 +196,8 @@
     <ClInclude Include="Game\InGameMenu.h" />
     <ClInclude Include="Game\InGameUI.h" />
     <ClInclude Include="Game\Intro.h" />
+    <ClInclude Include="Game\BinJson.h" />
+    <ClInclude Include="Game\SowLevel.h" />
     <ClInclude Include="Game\JpegLoader.h" />
     <ClInclude Include="Game\KeyBindings.h" />
     <ClInclude Include="Game\KeyCodes.h" />
@@ -198,6 +206,8 @@
     <ClInclude Include="Game\LoadingScreen.h" />
     <ClInclude Include="Game\LoadMission.h" />
     <ClInclude Include="Game\MainMenu.h" />
+    <ClInclude Include="Game\LevelEditor.h" />
+    <ClInclude Include="Game\UiWindow.h" />
     <ClInclude Include="Game\MfcLite.h" />
     <ClInclude Include="Game\MissionLogic.h" />
     <ClInclude Include="Game\OpenData.h" />

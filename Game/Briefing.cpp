@@ -315,12 +315,13 @@ bool CBriefing::Tick()
 
     switch (m_phase) {                                 // jump table 0x004390F8
     case PH_INTRO:
-        if (!g_Video.Update(false))
+        if (!g_Video.Update())
             m_phase = PH_FLASH;
+        g_Video.DrawGpu();
         return true;
 
     case PH_FLASH: {                                   // one white frame after the video
-        if (g_pBackBuffer) g_pBackBuffer->Fill(NULL, 0xFFFF);
+        Gfx::Fill(RECT{ 0, 0, g_screenW, g_screenH }, Gfx::White, Gfx::BLEND_OPAQUE);
         g_Video.Close();
     }   // fall through
     case PH_OPEN_ANIM:
@@ -341,10 +342,10 @@ bool CBriefing::Tick()
         const int phase = m_phase;
         TextUi_Background(s_bgTex, g_pBriefingPic, false);   // Briefing2.jpg or briefing.srf
         DrawStaticLands();
-        if (g_bLoopVideo && !g_Video.Update(false)) {  // loop the corner animation
+        if (g_bLoopVideo && !g_Video.Update()) {  // loop the corner animation
             g_Video.Close();
             OpenCornerVideo();
-            if (!g_Video.Update(false))
+            if (!g_Video.Update())
                 g_bLoopVideo = false;
         }
         if (g_bLoopVideo) g_Video.DrawGpu();

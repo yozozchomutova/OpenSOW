@@ -162,6 +162,9 @@ bool CGameFrame::Init()
 
     ApplyDisplay();
     if (!UpdateRenderSize()) return false;
+    char gpu[256] = {};
+    GetPrivateProfileStringA("Display", "Gpu", "", gpu, sizeof gpu, SowIniPath());
+    Gfx::SetAdapter(gpu);                            // chosen in the launcher
     Gfx::Init(m_hWnd);                               // GDI present when it fails
     ResetFrameEvent();
 
@@ -553,7 +556,11 @@ void CGameFrame::DrawCursor()
     const int mode = (unsigned)g_cursorVariant < 19 ? g_cursorVariant : 0;
     const int x = g_mouse.x - kOff[mode][0], y = g_mouse.y - kOff[mode][1];
 
-    if (Gfx::HasDraws()) { Gfx::DrawSprite(g_sprCursor[frameIndex], x, y); return; }
+    if (Gfx::Ready()) {                              // on top, left out of CaptureScene
+        Gfx::BeginOverlay();
+        Gfx::DrawSprite(g_sprCursor[frameIndex], x, y);
+        return;
+    }
 
     SurfaceDesc sd = {};
     if (!g_pBackBuffer || !g_pBackBuffer->Lock(&sd)) return;
@@ -572,8 +579,9 @@ bool CGameFrame::Tick()
     RunStateHandler(GetGameState());
 
     const int state = GetGameState();
+    if (Gfx::Ready() && !Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);   // CPU-drawn state
     SetOsCursorHidden(CursorOverWindow(m_hWnd));
-    if (g_sprCursor[0] && IsAnyOf(state, { 7, 12, 13, 14, 17, 18, 19, 20, 25, 26, 27, 28 })) {
+    if (g_sprCursor[0] && IsAnyOf(state, { 7, 12, 13, 14, 17, 18, 19, 20, 25, 26, 27, 28, 31 })) {
         static int animTicks;                        // 4 ticks per frame
         animTicks += max(0, g_ticks);
         while (animTicks >= 4) { animTicks -= 4; g_cursorFrame = (g_cursorFrame + 1) & 7; }

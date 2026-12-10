@@ -43,12 +43,10 @@ CLAUDE.md
 # Temporary
 Aircraft.*
 AssetBuilder.*
-Briefing*
 Building*
 ComputerPlayer*
 CoreInit*
 GpuPresent*
-Renderer*
 InfoBoxText*
 InGameMenu*
 InGameUI*
@@ -62,7 +60,6 @@ MainM*
 Mfc*
 Missi*
 OpenDa*
-Options*
 PlayerInp*
 Projectile*
 RawInp*
@@ -75,8 +72,6 @@ Sprite*
 State*
 Stati*
 Surf*
-TextU*
-Timer*
 UiBut*
 Unit*
 WinLose*

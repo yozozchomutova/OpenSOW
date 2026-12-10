@@ -74,6 +74,16 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>ENet\include;SDL3\include;Vulkan\include;Vulkan\volk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>VK_NO_PROTOTYPES;VK_USE_PLATFORM_WIN32_KHR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>SDL3\lib\$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>SDL3-static.lib;setupapi.lib;winmm.lib;imm32.lib;version.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -136,6 +146,74 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="ENet\callbacks.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\compress.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\host.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\list.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\packet.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\peer.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\protocol.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="ENet\win32.c">
+      <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+      <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="Vulkan\volk\volk.c">
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+    </ClCompile>
+    <ClInclude Include="Vulkan\volk\volk.h" />
+    <ClInclude Include="ENet\include\enet\callbacks.h" />
+    <ClInclude Include="ENet\include\enet\enet.h" />
+    <ClInclude Include="ENet\include\enet\list.h" />
+    <ClInclude Include="ENet\include\enet\protocol.h" />
+    <ClInclude Include="ENet\include\enet\time.h" />
+    <ClInclude Include="ENet\include\enet\types.h" />
+    <ClInclude Include="ENet\include\enet\utility.h" />
+    <ClInclude Include="ENet\include\enet\win32.h" />
+    <ClCompile Include="Game\Net.cpp" />
+    <ClCompile Include="Game\NetworkLobby.cpp" />
+    <ClInclude Include="Game\Net.h" />
+    <ClInclude Include="Game\NetProtocol.h" />
+    <ClInclude Include="Game\NetworkLobby.h" />
+  </ItemGroup>
+  <ItemGroup>
     <ClCompile Include="Game\Aircraft.cpp" />
     <ClCompile Include="Game\AssetBuilder.cpp" />
     <ClCompile Include="Game\BinJson.cpp" />
@@ -157,6 +235,7 @@
     <ClCompile Include="Game\LoadMission.cpp" />
     <ClCompile Include="Game\MainMenu.cpp" />
     <ClCompile Include="Game\LevelEditor.cpp" />
+    <ClCompile Include="Game\LevelEditorIO.cpp" />
     <ClCompile Include="Game\LevelEditorWindows.cpp" />
     <ClCompile Include="Game\UiWindow.cpp" />
     <ClCompile Include="Game\MissionLogic.cpp" />
@@ -164,7 +243,9 @@
     <ClCompile Include="Game\Options.cpp" />
     <ClCompile Include="Game\PlayerInput.cpp" />
     <ClCompile Include="Game\Projectile.cpp" />
-    <ClCompile Include="Game\RawInput.cpp" />
+    <ClCompile Include="Game\Input.cpp" />
+    <ClCompile Include="Game\Ini.cpp" />
+    <ClCompile Include="Game\Platform.cpp" />
     <ClCompile Include="Game\SaveGame.cpp" />
     <ClCompile Include="Game\SaveLoad.cpp" />
     <ClCompile Include="Game\Script.cpp" />
@@ -208,13 +289,14 @@
     <ClInclude Include="Game\MainMenu.h" />
     <ClInclude Include="Game\LevelEditor.h" />
     <ClInclude Include="Game\UiWindow.h" />
-    <ClInclude Include="Game\MfcLite.h" />
     <ClInclude Include="Game\MissionLogic.h" />
     <ClInclude Include="Game\OpenData.h" />
     <ClInclude Include="Game\Options.h" />
     <ClInclude Include="Game\PlayerInput.h" />
     <ClInclude Include="Game\Projectile.h" />
-    <ClInclude Include="Game\RawInput.h" />
+    <ClInclude Include="Game\Input.h" />
+    <ClInclude Include="Game\Ini.h" />
+    <ClInclude Include="Game\Platform.h" />
     <ClInclude Include="Game\SaveArchive.h" />
     <ClInclude Include="Game\SaveGame.h" />
     <ClInclude Include="Game\SaveLoad.h" />

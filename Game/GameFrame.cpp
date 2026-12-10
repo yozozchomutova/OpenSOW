@@ -1,7 +1,8 @@
 // GameFrame.cpp - the game window: init, tick, shutdown, display modes and input
 #include "GameFrame.h"
 #include "Timer.h"
-#include "RawInput.h"
+#include "Input.h"
+#include "Ini.h"
 #include "Renderer.h"
 #include "OpenSOWApp.h"
 #include "SowGlobals.h"
@@ -29,19 +30,10 @@ static bool IsAnyOf(int v, std::initializer_list<int> list)
 
 static bool s_osCursorHidden;
 
-static bool CursorOverWindow(HWND window)
-{
-    POINT pt;
-    if (!::GetCursorPos(&pt)) return false;
-    HWND under = ::WindowFromPoint(pt);
-    return under == window || (under && ::IsChild(window, under));
-}
-
-// ShowCursor is a counter: drive it to the wanted side of zero once
-static void SetOsCursorHidden(bool hide)
+void SetOsCursorHidden(bool hide)
 {
     if (hide == s_osCursorHidden) return;
-    for (int i = 0; i < 32 && (hide ? ::ShowCursor(FALSE) >= 0 : ::ShowCursor(TRUE) < 0); ++i) {}
+    if (hide) SDL_HideCursor(); else SDL_ShowCursor();
     s_osCursorHidden = hide;
 }
 
@@ -49,59 +41,33 @@ static void SetOsCursorHidden(bool hide)
 // Window
 // ---------------------------------------------------------------------------
 
-LRESULT CALLBACK CGameFrame::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
-{
-    CGameFrame* self = (CGameFrame*)GetWindowLongPtrA(h, GWLP_USERDATA);
-    if (msg == WM_NCCREATE) {
-        self = (CGameFrame*)((CREATESTRUCTA*)lp)->lpCreateParams;
-        self->m_hWnd = h;
-        SetWindowLongPtrA(h, GWLP_USERDATA, (LONG_PTR)self);
-    }
-    if (!self) return DefWindowProcA(h, msg, wp, lp);
-    LRESULT r = self->HandleMessage(msg, wp, lp);
-    if (msg == WM_NCDESTROY) {
-        SetWindowLongPtrA(h, GWLP_USERDATA, 0);
-        self->m_hWnd = NULL;
-        PostQuitMessage(0);                          // ends Run()
-    }
-    return r;
-}
-
-LRESULT CGameFrame::HandleMessage(UINT msg, WPARAM wp, LPARAM lp)
-{
-    switch (msg) {
-    case WM_ACTIVATEAPP: OnActivateApp(wp != 0); return 0;
-    case WM_ERASEBKGND:  return TRUE;
-    case WM_SYSCOMMAND:  if (!OnSysCommand((UINT)wp)) return 0; break;
-    case WM_DESTROY:     Shutdown(); return 0;
-    case WM_CHAR:        OnStateChar((UINT)wp); break;   // save names / chat
-    case WM_HELP:        return TRUE;                    // F1 is the in-game shortcut card
-    case WM_INPUT:       RawInput_OnInput(lp); break;    // DefWindowProc must still see it
-    }
-    return DefWindowProcA(m_hWnd, msg, wp, lp);
-}
-
 CGameFrame::CGameFrame()
 {
-    SetOsCursorHidden(true);                         // before the window is shown
-    static const char* kClass = "SOWGameFrame";
-    static bool s_registered;
-    if (!s_registered) {
-        WNDCLASSEXA wc = { sizeof wc };
-        wc.style         = CS_BYTEALIGNCLIENT | CS_BYTEALIGNWINDOW;
-        wc.lpfnWndProc   = WndProc;
-        wc.hInstance     = theApp.m_hInstance;
-        wc.hCursor       = ::LoadCursor(NULL, IDC_ARROW);
-        wc.hIcon         = theApp.LoadIcon(128);
-        wc.lpszClassName = kClass;
-        RegisterClassExA(&wc);
-        s_registered = true;
-    }
     Display_Load();
     KeyBind_Load();
-    // created hidden, ApplyDisplay sets style, size and mode
-    CreateWindowExA(0, kClass, "OpenSOW", WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 640, 480,
-                    NULL, NULL, theApp.m_hInstance, this);
+    // created hidden, ApplyDisplay sets size and mode
+    m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN);
+    if (!m_window) { SowLog("SDL_CreateWindow failed: %s", SDL_GetError()); return; }
+#ifdef _WIN32
+    m_hWnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(m_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#endif
+    SDL_StartTextInput(m_window);                   // typed characters (save names, chat)
+    SetOsCursorHidden(true);
+}
+
+void CGameFrame::HandleEvent(const SDL_Event& e)
+{
+    Input_HandleEvent(e);
+    switch (e.type) {
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: OnFocus(true); break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:   OnFocus(false); break;
+    case SDL_EVENT_KEY_DOWN:
+        if (const unsigned ch = Input_ControlChar(e.key.scancode)) OnStateChar(ch);
+        break;
+    case SDL_EVENT_TEXT_INPUT:
+        for (char c : Input_TextToAnsi(e.text.text)) OnStateChar((BYTE)c);
+        break;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -156,28 +122,24 @@ static void CreateGdiFonts()
 
 bool CGameFrame::Init()
 {
-    QueryTimerCaps();
+    if (!m_window) return FatalError(std::string("Cannot create the game window: ") + SDL_GetError());
     if (!InitCore()) return false;
+#ifdef _WIN32
     if (FAILED(CoInitialize(NULL))) return FatalError("Cannot initialize COM library");
+#endif
 
     ApplyDisplay();
     if (!UpdateRenderSize()) return false;
-    char gpu[256] = {};
-    GetPrivateProfileStringA("Display", "Gpu", "", gpu, sizeof gpu, SowIniPath());
-    Gfx::SetAdapter(gpu);                            // chosen in the launcher
+    Gfx::SetAdapter(IniGetString(SowIniPath(), "Display", "Gpu").c_str());   // chosen in the launcher
     Gfx::Init(m_hWnd);                               // GDI present when it fails
     ResetFrameEvent();
 
     if (!LoadSpriteFonts()) return false;
     CreateGdiFonts();
 
-    ::SetActiveWindow(m_hWnd);
-    SetFocus();
-    ::SetForegroundWindow(m_hWnd);
-
-    g_Sound.Init(m_hWnd);                            // not fatal
-    if (!RawInput_Init(m_hWnd)) return FatalError("Cannot register the keyboard and mouse (Raw Input)");
-    RawInput_SetExclusive(m_hWnd, false);
+    SDL_RaiseWindow(m_window);
+    g_Sound.Init();                                  // not fatal
+    Input_Reset();
 
     g_prevSelection = -1;
     SetGameState(3);
@@ -191,8 +153,7 @@ void CGameFrame::Shutdown()
     SetOsCursorHidden(false);
     SowLog("Shutdown");
 
-    RestoreDesktopMode();
-    RawInput_Shutdown();
+    Input_Reset();
     Gfx::Shutdown();
     ShutdownCore();
     g_Sound.Release();
@@ -207,7 +168,17 @@ void CGameFrame::Shutdown()
     for (HFONT* f : { &g_hFontCourier16, &g_hFontCourier14, &g_hFontArial12,
                       &g_hFontCourier12, &g_hFontSans15, &g_hFontSans15Bold })
         if (*f) { DeleteObject(*f); *f = NULL; }
+#ifdef _WIN32
     CoUninitialize();
+#endif
+    if (m_window) {
+        SDL_StopTextInput(m_window);
+        SDL_DestroyWindow(m_window);
+        m_window = NULL;
+#ifdef _WIN32
+        m_hWnd = NULL;
+#endif
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -275,8 +246,8 @@ const char* Display_ModeName(int mode)
 
 void Display_Load()
 {
-    const CString ini = SowIniPath();
-    auto get = [&](const char* sec, const char* key, int def) { return (int)GetPrivateProfileIntA(sec, key, def, ini); };
+    const std::string ini = SowIniPath();
+    auto get = [&](const char* sec, const char* key, int def) { return IniGetInt(ini, sec, key, def); };
     g_displayMode = g_opt.displayMode >= 0 ? g_opt.displayMode : get("Display", "Mode", DM_WINDOWED);
     if ((unsigned)g_displayMode >= DM_COUNT) g_displayMode = DM_WINDOWED;
     const int w = get("Display", "Width", 1920), h = get("Display", "Height", 1080);
@@ -290,12 +261,8 @@ void Display_Load()
 
 void Display_Save()
 {
-    const CString ini = SowIniPath();
-    auto put = [&](const char* sec, const char* key, int v) {
-        char buf[16];
-        sprintf(buf, "%d", v);
-        WritePrivateProfileStringA(sec, key, buf, ini);
-    };
+    const std::string ini = SowIniPath();
+    auto put = [&](const char* sec, const char* key, int v) { IniSetInt(ini, sec, key, v); };
     put("Display", "Mode", g_displayMode);
     put("Display", "Width", g_resList[g_displayRes].w);
     put("Display", "Height", g_resList[g_displayRes].h);
@@ -304,23 +271,16 @@ void Display_Save()
     put("Game", "PauseWhenMinimized", g_pauseWhenMinimized ? 1 : 0);
 }
 
-void CGameFrame::RestoreDesktopMode()
+// Largest rectangle with the game's aspect ratio, centred in a cw x ch client area
+static void GetPresentRect(int cw, int ch, RECT& rc)
 {
-    if (m_modeChanged) { ChangeDisplaySettingsA(NULL, 0); m_modeChanged = false; }
-}
-
-// Largest rectangle with the game's aspect ratio, centred in the client area
-void CGameFrame::GetPresentRect(CRect& rc)
-{
-    CRect cl;
-    GetClientRect(&cl);
-    rc = cl;
-    if (g_screenW <= 0 || g_screenH <= 0 || cl.IsRectEmpty()) return;
-    if (cl.Width() == g_screenW && cl.Height() == g_screenH) return;
-    int w = cl.Width(), h = MulDiv(w, g_screenH, g_screenW);
-    if (h > cl.Height()) { h = cl.Height(); w = MulDiv(h, g_screenW, g_screenH); }
-    rc.left = (cl.Width() - w) / 2;
-    rc.top  = (cl.Height() - h) / 2;
+    SetRect(&rc, 0, 0, cw, ch);
+    if (g_screenW <= 0 || g_screenH <= 0 || cw <= 0 || ch <= 0) return;
+    if (cw == g_screenW && ch == g_screenH) return;
+    int w = cw, h = MulDiv(w, g_screenH, g_screenW);
+    if (h > ch) { h = ch; w = MulDiv(h, g_screenW, g_screenH); }
+    rc.left = (cw - w) / 2;
+    rc.top  = (ch - h) / 2;
     rc.right = rc.left + w;
     rc.bottom = rc.top + h;
 }
@@ -328,54 +288,47 @@ void CGameFrame::GetPresentRect(CRect& rc)
 // Captioned window with a w x h client area, shrunk to fit the desktop
 void CGameFrame::FitWindowToScreen(int w, int h)
 {
-    const DWORD style = GetStyle();
-    CRect frame(0, 0, 0, 0), work;
-    AdjustWindowRect(&frame, style, FALSE);
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
-    const int availW = work.Width() - frame.Width(), availH = work.Height() - frame.Height();
+    SDL_Rect work = { 0, 0, w, h };
+    SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(m_window), &work);
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if (!SDL_GetWindowBordersSize(m_window, &top, &left, &bottom, &right)) { top = 32; left = right = bottom = 8; }
+    const int availW = work.w - left - right, availH = work.h - top - bottom;
     if (w > availW) { h = MulDiv(h, availW, w); w = availW; }
     if (h > availH) { w = MulDiv(w, availH, h); h = availH; }
-    CRect rc(0, 0, w, h);
-    AdjustWindowRect(&rc, style, FALSE);
-    SetWindowPos(HWND_NOTOPMOST, work.left + (work.Width() - rc.Width()) / 2,
-                 work.top + (work.Height() - rc.Height()) / 2, rc.Width(), rc.Height(),
-                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    SDL_SetWindowSize(m_window, w, h);
+    SDL_SetWindowPosition(m_window, work.x + left + (availW - w) / 2, work.y + top + (availH - h) / 2);
 }
 
-// Windowed: captioned window. Borderless: popup over the monitor.
-// Fullscreen: desktop switched to the resolution + popup over the monitor.
+// Windowed: captioned window. Borderless: desktop-sized fullscreen window.
+// Fullscreen: exclusive mode at the resolution (SDL gives the desktop back on focus loss).
 void CGameFrame::ApplyDisplay()
 {
-    if (!m_hWnd || m_applying) return;
+    if (!m_window || m_applying) return;
     m_applying = true;
     const DisplayRes& r = g_resList[g_displayRes];
-
-    RestoreDesktopMode();
-    g_opt.windowed   = true;                         // input always uses the Windows cursor
+    g_opt.windowed   = true;                         // input always uses the OS cursor
     g_opt.borderless = g_displayMode != DM_WINDOWED;
 
-    if (g_displayMode == DM_FULLSCREEN) {
-        DEVMODEA dm = {};
-        dm.dmSize = sizeof dm;
-        dm.dmPelsWidth = r.w;
-        dm.dmPelsHeight = r.h;
-        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-        LONG res = ChangeDisplaySettingsA(&dm, CDS_FULLSCREEN);
-        if (res == DISP_CHANGE_SUCCESSFUL) m_modeChanged = true;
-        else SowLog("ChangeDisplaySettings(%dx%d) failed (%ld) -> borderless", r.w, r.h, res);
-    }
-
     if (g_displayMode == DM_WINDOWED) {
-        ::SetWindowLongPtrA(m_hWnd, GWL_STYLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE);
+        SDL_SetWindowFullscreen(m_window, false);
+        SDL_SetWindowBordered(m_window, true);
+        SDL_ShowWindow(m_window);
+        SDL_SyncWindow(m_window);                    // borders are known once shown
         FitWindowToScreen(r.w, r.h);
     } else {
-        MONITORINFO mi = { sizeof mi };
-        GetMonitorInfoA(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTOPRIMARY), &mi);
-        const CRect& m = mi.rcMonitor;
-        ::SetWindowLongPtrA(m_hWnd, GWL_STYLE, WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE);
-        SetWindowPos(HWND_TOP, m.left, m.top, m.Width(), m.Height(), SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        SDL_DisplayMode mode;
+        const SDL_DisplayMode* exclusive = NULL;     // NULL = borderless desktop
+        if (g_displayMode == DM_FULLSCREEN) {
+            if (SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(m_window), r.w, r.h, 0.0f, false, &mode))
+                exclusive = &mode;
+            else SowLog("No %dx%d display mode (%s) -> borderless", r.w, r.h, SDL_GetError());
+        }
+        SDL_SetWindowFullscreenMode(m_window, exclusive);
+        SDL_SetWindowFullscreen(m_window, true);
+        SDL_ShowWindow(m_window);
     }
-    RawInput_SetExclusive(m_hWnd, g_displayMode == DM_FULLSCREEN);
+    SDL_SyncWindow(m_window);
+    SDL_SetWindowMouseGrab(m_window, g_displayMode == DM_FULLSCREEN);
 
     if (g_pBackBuffer) UpdateRenderSize();
     m_applying = false;
@@ -385,25 +338,37 @@ void CGameFrame::ApplyDisplay()
 // Input
 // ---------------------------------------------------------------------------
 
-// Windows cursor mapped into the (scaled, letterboxed) game image
+// OS cursor mapped into the (scaled, letterboxed) game image. Outside the window it
+// is clamped to the edge (edge scrolling in windowed mode).
 void CGameFrame::UpdateMouse()
 {
     const int oldX = g_mouse.x, oldY = g_mouse.y;
-    POINT pt;
-    GetCursorPos(&pt);
-    ::ScreenToClient(m_hWnd, &pt);
-    CRect dst;
-    GetPresentRect(dst);
-    if (dst.Width() > 0 && dst.Height() > 0) {
-        pt.x = MulDiv(pt.x - dst.left, g_screenW, dst.Width());
-        pt.y = MulDiv(pt.y - dst.top,  g_screenH, dst.Height());
+    float mx = 0, my = 0;
+    SDL_MouseButtonFlags buttons;
+    if (SDL_GetMouseFocus() == m_window) {
+        buttons = SDL_GetMouseState(&mx, &my);
+    } else {
+        buttons = SDL_GetGlobalMouseState(&mx, &my);
+        int wx = 0, wy = 0;
+        SDL_GetWindowPosition(m_window, &wx, &wy);
+        mx -= (float)wx;
+        my -= (float)wy;
     }
-    g_mouse.x = max(0, min(g_screenW - 1, (int)pt.x));
-    g_mouse.y = max(0, min(g_screenH - 1, (int)pt.y));
+    int cw = 0, ch = 0;
+    SDL_GetWindowSize(m_window, &cw, &ch);
+    RECT dst;
+    GetPresentRect(cw, ch, dst);
+    int x = (int)mx, y = (int)my;
+    if (dst.right > dst.left && dst.bottom > dst.top) {
+        x = MulDiv(x - dst.left, g_screenW, dst.right - dst.left);
+        y = MulDiv(y - dst.top,  g_screenH, dst.bottom - dst.top);
+    }
+    g_mouse.x = max(0, min(g_screenW - 1, x));
+    g_mouse.y = max(0, min(g_screenH - 1, y));
 
-    const bool focused = ::GetForegroundWindow() == m_hWnd;
-    bool down  = focused && (GetAsyncKeyState(VK_LBUTTON) & 0x8000);
-    bool rdown = focused && (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+    const bool focused = (SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    bool down  = focused && (buttons & SDL_BUTTON_LMASK);
+    bool rdown = focused && (buttons & SDL_BUTTON_RMASK);
     if (g_opt.mouseX >= 0) { g_mouse.x = g_opt.mouseX; g_mouse.y = g_opt.mouseY; down = false; }
     for (int i = 0; i < g_opt.numClicks; ++i)        // test hook: scripted clicks
         if (m_frames == g_opt.clicks[i].frame) {
@@ -414,46 +379,26 @@ void CGameFrame::UpdateMouse()
 
     g_mouse.dx = g_mouse.x - oldX;
     g_mouse.dy = g_mouse.y - oldY;
-    g_mouse.wheel = RawInput_TakeWheel();
+    g_mouse.wheel = Input_TakeWheel();
     g_mouse.clicked   = down && !g_mouse.down;
     g_mouse.released  = !down && g_mouse.down;
     g_mouse.down      = down;
     g_mouse.rclicked  = rdown && !g_mouse.rdown;
     g_mouse.rreleased = !rdown && g_mouse.rdown;
     g_mouse.rdown     = rdown;
-    RawInput_Read(g_keys, NULL);
+    Input_Read(g_keys);
 }
 
-void CGameFrame::OnActivateApp(bool active)
+void CGameFrame::OnFocus(bool active)
 {
     g_Sound.SetFocused(active || !g_pauseWhenMinimized);
     if (!active) {
-        RawInput_Reset();                            // keys released in the background
-        RawInput_SetExclusive(m_hWnd, false);
-        if (m_modeChanged && !m_applying) {          // give the desktop back
-            RestoreDesktopMode();
-            ::ShowWindow(m_hWnd, SW_MINIMIZE);
-        }
-        SetOsCursorHidden(CursorOverWindow(m_hWnd));
+        Input_Reset();                               // keys released in the background
+        SDL_SetWindowMouseGrab(m_window, false);
         return;
     }
-    if (g_displayMode == DM_FULLSCREEN && !m_modeChanged) ApplyDisplay();
-    else RawInput_SetExclusive(m_hWnd, g_displayMode == DM_FULLSCREEN);
-    SetOsCursorHidden(true);
+    SDL_SetWindowMouseGrab(m_window, g_displayMode == DM_FULLSCREEN);
     ResetTicks();
-}
-
-// Only these system commands pass; screen saver, monitor power, key menu... are swallowed
-bool CGameFrame::OnSysCommand(UINT id)
-{
-    switch (id & 0xFFF0) {
-    case SC_CLOSE: case SC_MAXIMIZE: case SC_MINIMIZE:
-    case SC_NEXTWINDOW: case SC_PREVWINDOW: case SC_RESTORE:
-        return true;
-    case SC_MOVE:
-        return !g_opt.borderless;
-    }
-    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -515,30 +460,14 @@ static void PaceFrame()
 // Frame
 // ---------------------------------------------------------------------------
 
-// 24-bit BMP of the back buffer (-shot)
+// BMP of the back buffer (-shot)
 static void SaveScreenshot(const char* path)
 {
     SurfaceDesc sd = {};
     if (!g_pBackBuffer || !g_pBackBuffer->Lock(&sd)) return;
-    const int w = g_screenW, h = g_screenH, stride = (w * 3 + 3) & ~3;
-    BITMAPINFOHEADER bi = { sizeof bi, w, h, 1, 24 };
-    BITMAPFILEHEADER bf = { 0x4D42, (DWORD)(sizeof bf + sizeof bi + stride * h), 0, 0, (DWORD)(sizeof bf + sizeof bi) };
-    if (FILE* f = fopen(path, "wb")) {
-        fwrite(&bf, sizeof bf, 1, f);
-        fwrite(&bi, sizeof bi, 1, f);
-        std::vector<BYTE> line(stride);
-        for (int y = h - 1; y >= 0; --y) {
-            const WORD* src = (const WORD*)((BYTE*)sd.lpSurface + y * sd.lPitch);
-            for (int x = 0; x < w; ++x) {
-                const WORD p = src[x];
-                line[x * 3]     = (BYTE)((p & 31) << 3);
-                line[x * 3 + 1] = (BYTE)(((p >> 5) & 63) << 2);
-                line[x * 3 + 2] = (BYTE)(((p >> 11) & 31) << 3);
-            }
-            fwrite(line.data(), stride, 1, f);
-        }
-        fclose(f);
-        SowLog("Screenshot saved: %s", path);
+    if (SDL_Surface* s = SDL_CreateSurfaceFrom(g_screenW, g_screenH, SDL_PIXELFORMAT_RGB565, sd.lpSurface, sd.lPitch)) {
+        if (SDL_SaveBMP(s, SowNativePath(path).c_str())) SowLog("Screenshot saved: %s", path);
+        SDL_DestroySurface(s);
     }
     g_pBackBuffer->Unlock();
 }
@@ -580,8 +509,7 @@ bool CGameFrame::Tick()
 
     const int state = GetGameState();
     if (Gfx::Ready() && !Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);   // CPU-drawn state
-    SetOsCursorHidden(CursorOverWindow(m_hWnd));
-    if (g_sprCursor[0] && IsAnyOf(state, { 7, 12, 13, 14, 17, 18, 19, 20, 25, 26, 27, 28, 31 })) {
+    if (g_sprCursor[0] && IsAnyOf(state, { 7, 12, 13, 14, 17, 18, 19, 20, 21, 25, 26, 27, 28, 31 })) {
         static int animTicks;                        // 4 ticks per frame
         animTicks += max(0, g_ticks);
         while (animTicks >= 4) { animTicks -= 4; g_cursorFrame = (g_cursorFrame + 1) & 7; }
@@ -603,10 +531,12 @@ bool CGameFrame::Tick()
 // GPU path: queued draws, or the CPU back buffer as one layer. GDI is the fallback.
 void CGameFrame::Present()
 {
-    if (!g_pBackBuffer) return;
-    CRect cl, dst;
-    GetClientRect(&cl);
-    GetPresentRect(dst);
+    if (!g_pBackBuffer || !m_window) return;
+    int cw = 0, ch = 0;
+    SDL_GetWindowSizeInPixels(m_window, &cw, &ch);
+    RECT cl = { 0, 0, cw, ch }, dst;
+    GetPresentRect(cw, ch, dst);
+#ifdef _WIN32
     GdiFlush();                                      // GDI text in the DIB must land first
     if (Gfx::Ready()) {
         if (!Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);
@@ -615,13 +545,14 @@ void CGameFrame::Present()
     HDC src;
     if (!g_pBackBuffer->GetDC(&src)) return;
     HDC dc = ::GetDC(m_hWnd);
-    if (dst != cl) {                                 // letterbox bars
+    if (!EqualRect(&dst, &cl)) {                               // letterbox bars
         ::ExcludeClipRect(dc, dst.left, dst.top, dst.right, dst.bottom);
         ::FillRect(dc, &cl, (HBRUSH)::GetStockObject(BLACK_BRUSH));
         ::SelectClipRgn(dc, NULL);
     }
     ::SetStretchBltMode(dc, COLORONCOLOR);
-    ::StretchBlt(dc, dst.left, dst.top, dst.Width(), dst.Height(), src, 0, 0, g_screenW, g_screenH, SRCCOPY);
+    ::StretchBlt(dc, dst.left, dst.top, (dst.right - dst.left), (dst.bottom - dst.top), src, 0, 0, g_screenW, g_screenH, SRCCOPY);
     ::ReleaseDC(m_hWnd, dc);
     g_pBackBuffer->ReleaseDC(src);
+#endif
 }

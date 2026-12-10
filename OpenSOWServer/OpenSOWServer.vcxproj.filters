@@ -1,0 +1,78 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="ENet">
+      <UniqueIdentifier>{7736fc3e-245c-4a07-8065-67624ea969e1}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="Resource Files">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\ENet\callbacks.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\compress.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\host.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\list.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\packet.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\peer.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\protocol.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="..\ENet\win32.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClInclude Include="..\ENet\include\enet\callbacks.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\enet.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\list.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\protocol.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\time.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\types.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\utility.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\ENet\include\enet\win32.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\NetProtocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="OpenSOWServer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

@@ -2,12 +2,13 @@
 // The editor shows a map view and a list of windows (CLevelEditorWindow); mods can add their own.
 #pragma once
 #include "UiWindow.h"
+#include "BinJson.h"
 #include <cstdint>
 
 static const int STATE_LEVEL_EDITOR = 31;
 static const int kEditorTilePx = 32;                  // terrain pixels per tile
 
-// Level being edited; exported later as .sowlvl (see SowLevel.h)
+// Level being edited, saved as .sowlvl (see SowLevel.h, LevelEditorIO.cpp)
 struct EditorProduct
 {
     int  product = 0;                                 // type id, 0 = empty slot
@@ -26,7 +27,7 @@ struct EditorUnit
 struct EditorTeam
 {
     int  credits = 5000, researchPoints = 0, upgradeRate = 100;
-    bool engineersDisabled = false;
+    bool advancersDisabled = false;
     bool canBuild[5] = { true, true, true, true, true };   // cannon, antiair, plasma, rotary, defragmentator
     int  aircraft[5] = {};                                // fighters, bombers, triplers, carryalls, meteors
 };
@@ -34,11 +35,13 @@ struct EditorTeam
 struct EditorLevel
 {
     std::string name = "New level", author;
+    int difficulty = 0;                               // 0 = not set
     std::vector<uint8_t> mapJpg;                      // terrain picture as imported
     int imageW = 0, imageH = 0;                       // terrain size in pixels
     int tilesW = 0, tilesH = 0;
+    int cameraX = 0, cameraY = 0;                     // start camera (mapTiles cameraX / cameraY)
     std::vector<uint8_t> tiles;                       // MAPTILE_* bits, row by row
-    std::vector<uint8_t> overlay;                     // imageW * imageH, 1 = units hidden
+    std::vector<uint8_t> overlay;                     // OverlayW() * OverlayH(), 1 = units hidden
     std::vector<EditorUnit> units;
     EditorTeam teams[2];                              // blue, green
     bool timeLimit = false;
@@ -46,11 +49,32 @@ struct EditorLevel
     bool loseOnExpire = false;
     int  gameMode = 0;
     int  revision = 0;                                // bumped when the terrain is replaced
+    std::vector<BinJson> extraBlocks;                 // unknown level_data blocks, saved back as they were
 
     bool HasMap() const { return tilesW > 0 && tilesH > 0; }
+    int  OverlayW() const { return tilesW * kEditorTilePx; }
+    int  OverlayH() const { return tilesH * kEditorTilePx; }
     uint8_t* Tile(int x, int y) { return (x >= 0 && y >= 0 && x < tilesW && y < tilesH) ? &tiles[y * tilesW + x] : nullptr; }
 };
 extern EditorLevel g_editorLevel;
+
+// Placeable types grouped for the unit list. Mods: push_back own categories.
+struct EditorUnitCategory
+{
+    std::string name;
+    std::vector<int> types;
+};
+std::vector<EditorUnitCategory>& EditorUnitCategories();
+
+// Footprint of a type in tiles (1 x 1 for mobile units); mask row = y, '1' = occupied
+struct EditorFootprint
+{
+    int w = 1, h = 1;
+    std::string mask = "1";
+    bool Covers(int dx, int dy) const { return dx >= 0 && dy >= 0 && dx < w && dy < h && mask[dy * w + dx] == '1'; }
+};
+EditorFootprint EditorUnitFootprint(int type);
+bool EditorIsBuilding(int type);
 
 // Map view: pan / zoom over the terrain, level pixels <-> screen
 struct EditorMapView
@@ -86,5 +110,14 @@ void RegisterDefaultEditorWindows();
 // Terrain picture
 bool LevelEditor_ImportMap(const char* path, std::string& error);
 void LevelEditor_NewLevel();
+void LevelEditor_LevelLoaded();                       // after g_editorLevel was replaced
+
+// .sowlvl files (LevelEditorIO.cpp)
+void EditorLevelToSowLevel(const EditorLevel& level, BinJson& out);
+bool EditorLevelFromSowLevel(const BinJson& in, EditorLevel& level, std::string& error);
+bool LevelEditor_SaveFile(const char* path, std::string& error);
+bool LevelEditor_LoadFile(const char* path, std::string& error);
+// Open / save file dialog; filter as for OPENFILENAME ("Name\0*.ext\0")
+bool LevelEditor_PickFile(bool save, const char* filter, const char* defExt, std::string& path);
 
 void LevelEditor_StateHandler();

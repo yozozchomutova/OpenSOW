@@ -76,3 +76,9 @@ Unit*
 WinLose*
 
 SowComm*
+# SDL3 build tree (run SDL3/build_sdl3.ps1)
+SDL3/_work/
+
+# CMake build trees
+/build/
+/out/

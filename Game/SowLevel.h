@@ -16,7 +16,7 @@
 //                are hidden there (high terrain in front of them).
 //   "units"      [ { type, team, tileX, tileY, [health], [production], [shootsInfiltrators] } ]
 //                production: [ { product, unlocked, maxUpgrades } ]
-//   "teams"      [ { teamId, credits, researchPoints, upgradeRate, engineersDisabled,
+//   "teams"      [ { teamId, credits, researchPoints, upgradeRate, advancersDisabled,
 //                    canBuild{...}, aircraft{...} } ]
 //   "timeLimit"  { timeSecs, onExpire: "win" | "lose" }  (only when the mission has one)
 //   "settings"   { gameMode }

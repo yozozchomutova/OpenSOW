@@ -20,7 +20,7 @@ const TypeName kTypeNames[] = {
     { 22, "energy10" }, { 23, "energy20" }, { 24, "energy30" },
     { 25, "cannon" }, { 26, "antiair" }, { 27, "plasma" }, { 28, "rotary" }, { 29, "defragmentator" },
     { 30, "bomber" }, { 31, "carryall" }, { 32, "fighter" }, { 33, "tripler" }, { 34, "meteors" },
-    { 40, "engineer" }, { 41, "kodiak" }, { 42, "avenger" }, { 43, "jaguar" },
+    { 40, "advancer" }, { 41, "kodiak" }, { 42, "avenger" }, { 43, "jaguar" },
     { 44, "rotator" }, { 45, "achilles" }, { 46, "nab" },
     { 100, "hq" }, { 101, "factorySmall" }, { 102, "factoryMedium" }, { 103, "factoryLarge" },
     { 104, "radar" }, { 105, "goldMine" }, { 106, "laboratory" }, { 107, "powerPlant" },
@@ -214,7 +214,7 @@ bool ConvertEdt(const std::vector<uint8_t>& file, BinJson& level, std::string& e
         t.Set("credits", credits[p]);
         t.Set("researchPoints", research[p]);
         t.Set("upgradeRate", scaled ? rate[p] : rate[p] * 4);
-        t.Set("engineersDisabled", m.noType28[p] == 1);
+        t.Set("advancersDisabled", m.noType28[p] == 1);
         BinJson canBuild = BinJson::MakeObject();
         for (int k = 0; k < 5; ++k) canBuild.Set(kTurrets[k], flags[p][k] != 0);
         t.Set("canBuild", canBuild);

@@ -1,34 +1,36 @@
-// GameFrame.h - the game window: init, per-frame tick, display modes, input
+// GameFrame.h - the game window (SDL3): init, per-frame tick, display modes, input
 #pragma once
 #include "SowCommon.h"
 
-class CGameFrame : public CWnd
+// Hides / shows the OS cursor over the game window (the game draws its own sprite cursor)
+void SetOsCursorHidden(bool hide);
+
+class CGameFrame
 {
 public:
     CGameFrame();
 
+    SDL_Window* m_window = NULL;
+#ifdef _WIN32
+    HWND m_hWnd = NULL;                               // native window for D3D11 / GDI
+#endif
+
     bool Init();
     bool Tick();
     void Shutdown();
+    void HandleEvent(const SDL_Event& e);
 
     bool UpdateRenderSize();                          // (re)creates render surfaces for the display resolution
     void ApplyDisplay();                              // applies g_displayMode / g_displayRes to the window
     void Present();
 
 private:
-    static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
-    LRESULT HandleMessage(UINT msg, WPARAM wp, LPARAM lp);
-    void OnActivateApp(bool active);
-    bool OnSysCommand(UINT id);                       // true = let Windows handle it
-
-    void GetPresentRect(CRect& rc);                   // game image inside the client area
+    void OnFocus(bool active);
     void FitWindowToScreen(int w, int h);
     void UpdateMouse();
     void DrawCursor();
-    void RestoreDesktopMode();
 
     bool m_shutDown = false;
-    bool m_modeChanged = false;                       // desktop mode switched for DM_FULLSCREEN
     bool m_applying = false;                          // ApplyDisplay re-entry guard
     int  m_frames = 0;                                // for -frames
 };

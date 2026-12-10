@@ -25,10 +25,11 @@ class CPlayerConfig
 {
 public:
     enum { MAX_LANDS = 50 };                // only 1..22 are used
+    enum { FILE_SIZE = 317 };               // player.cfg bytes
     void Load();                            // savegame\player.cfg (defaults on error)
     void Save();
     void SetDefaults();                     // lands 1, 2 and 9 available
-    bool Serialize(CFile& f, bool storing); // (via CArchive in the original)
+    bool Serialize(BYTE* buf, bool storing); // FILE_SIZE bytes (CArchive in the original)
 
     DWORD m_vtbl;                           // +0x00
     BYTE  m_land[MAX_LANDS];                // +0x04  LandStatus per land number
@@ -36,6 +37,7 @@ public:
 
 extern CPlayerConfig g_PlayerCfg;
 extern int  g_curLand;                      // 0x0070D760  land of the mission being played (0x00424DE0 / 0x00424DF0)
+extern std::string g_customLevelPath;      // custom .sowlvl picked on the map screen (empty = campaign)
 
 // ---------------------------------------------------------------------------
 //  CBriefing – 0x0071D1D0
@@ -55,14 +57,14 @@ public:
     void BriefingLayer();                   // NOT original: land point + marker zoom in the map layer
     void TypeSound(int kind);               // "typewriter" click every 4 ticks
     void Release();                         // tail of Tick (0x00438FE2)
-    bool DrawTypedLine(const CString& text, int start, int end, int x, int y);   // inlined in 0x00439750
+    bool DrawTypedLine(const std::string& text, int start, int end, int x, int y);   // inlined in 0x00439750
 
     DWORD   m_vtbl;                         // +0x000 (not seen)
     int     m_phase;                        // +0x004  Phase
-    CString m_title;                        // +0x008  "OBLAST : 01   OBTÍŽNOST : 1 z 10"
-    CString m_coords;                       // +0x00C  "Souřadnice: X8A   Území: Kanada"
-    CString m_text;                         // +0x010  briefing text
-    CString m_goal;                         // +0x014  "Cíl mise: ..."
+    std::string m_title;                    // +0x008  "OBLAST : 01   OBTÍŽNOST : 1 z 10"
+    std::string m_coords;                   // +0x00C  "Souřadnice: X8A   Území: Kanada"
+    std::string m_text;                     // +0x010  briefing text
+    std::string m_goal;                     // +0x014  "Cíl mise: ..."
     int     m_textStart[50];                // +0x018  word-wrapped lines of m_text
     int     m_textEnd[50];                  // +0x0E0
     int     m_goalStart[50];                // +0x1A8  word-wrapped lines of m_goal

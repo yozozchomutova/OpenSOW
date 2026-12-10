@@ -3,11 +3,7 @@
 #include "LevelEditor.h"
 #include "SowLevel.h"
 #include "TextUi.h"
-#include "OpenSOWApp.h"
-#include "GameFrame.h"
-#include <commdlg.h>
 #include <algorithm>
-#pragma comment(lib, "comdlg32.lib")
 
 using namespace UiStyle;
 
@@ -66,34 +62,15 @@ int IndexOf(const std::vector<int>& ids, int id)
     return -1;
 }
 
-bool PickJpeg(std::string& path)
-{
-    char file[MAX_PATH] = "";
-    OPENFILENAMEA ofn = {};
-    ofn.lStructSize = sizeof ofn;
-    ofn.hwndOwner = theApp.GetGameFrame() ? theApp.GetGameFrame()->GetSafeHwnd() : NULL;
-    ofn.lpstrFilter = "JPEG images (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0All files\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameA(&ofn)) return false;
-    path = file;
-    return true;
-}
-
 // ---------------------------------------------------------------------------
-// Units: place units / buildings, edit production and parameters
+// Units: place units / buildings by category, edit production and parameters
 class CUnitsWindow : public CLevelEditorWindow
 {
 public:
     CUnitsWindow() : CLevelEditorWindow("Unit building")
     {
-        for (int id = 40; id <= 46; ++id) m_placeable.push_back(id);     // units
-        for (int id = 100; id <= 108; ++id) m_placeable.push_back(id);   // buildings
-        m_placeable.push_back(115);
         for (int id = 1; id <= 34; ++id) m_products.push_back(id);
         for (int id = 40; id <= 46; ++id) m_products.push_back(id);
-        m_placeableNames = TypeNames(m_placeable);
         m_productNames = TypeNames(m_products, "(empty)");
     }
 
@@ -101,26 +78,40 @@ protected:
     void OnGui() override
     {
         EditorLevel& L = g_editorLevel;
+        const auto& cats = EditorUnitCategories();
         if (m_selected >= (int)L.units.size()) m_selected = -1;
 
         Heading("Place");
         Label("LMB: place / select / drag   RMB: delete", Dim);
         Choice("Team", m_team, kTeamNames);
-        ListBox(m_type, m_placeableNames, 8, m_typeScroll);
+        if (!cats.empty()) {
+            std::vector<std::string> catNames;
+            for (const auto& c : cats) catNames.push_back(c.name);
+            if (Choice("Category", m_cat, catNames)) { m_type = 0; m_typeScroll = 0; }
+            ListBox(m_type, TypeNames(cats[m_cat].types), 8, m_typeScroll);
+        }
 
         Heading("Selected");
         if (m_selected < 0) { Label("Nothing selected", Dim); return; }
         EditorUnit& u = L.units[m_selected];
-        int t = IndexOf(m_placeable, u.type);
-        if (t >= 0 && Choice("Type", t, m_placeableNames)) u.type = m_placeable[t];
-        if (t < 0) Label(SowTypeName(u.type).c_str());
+        const EditorFootprint f = EditorUnitFootprint(u.type);
+        int c = CategoryOf(u.type);
+        if (c >= 0) {
+            int t = IndexOf(cats[c].types, u.type);
+            if (Choice("Type", t, TypeNames(cats[c].types))) u.type = cats[c].types[t];
+        } else {
+            Label(SowTypeName(u.type).c_str());
+        }
+        char size[32];
+        sprintf_s(size, "Size: %d x %d tiles", f.w, f.h);
+        Label(size, Dim);
         Choice("Team", u.team, kTeamNames);
-        IntField("Tile X", u.tileX, 0, max(0, L.tilesW - 1));
-        IntField("Tile Y", u.tileY, 0, max(0, L.tilesH - 1));
+        IntField("Tile X", u.tileX, 0, max(0, L.tilesW - f.w));
+        IntField("Tile Y", u.tileY, 0, max(0, L.tilesH - f.h));
         IntField("Health %", u.health, 1, 100, 5);
 
+        if (EditorIsBuilding(u.type)) Toggle("Shoots infiltrators", u.shootsInfiltrators);
         if (u.type >= 100) {
-            Toggle("Shoots infiltrators", u.shootsInfiltrators);
             Heading("Production");
             for (int i = 0; i < 5; ++i) {
                 EditorProduct& p = u.production[i];
@@ -149,54 +140,115 @@ protected:
             if (hit >= 0) {
                 m_selected = hit;
                 m_dragging = true;
-            } else if (m_type >= 0 && m_type < (int)m_placeable.size()) {
-                EditorUnit u;
-                u.type = m_placeable[m_type];
-                u.team = m_team;
-                u.tileX = tx;
-                u.tileY = ty;
-                L.units.push_back(u);
-                m_selected = (int)L.units.size() - 1;
+                m_grabX = tx - L.units[hit].tileX;
+                m_grabY = ty - L.units[hit].tileY;
+            } else if (const int type = PaletteType()) {
+                if (Fits(type, tx, ty, -1)) {
+                    EditorUnit u;
+                    u.type = type;
+                    u.team = m_team;
+                    u.tileX = tx;
+                    u.tileY = ty;
+                    L.units.push_back(u);
+                    m_selected = (int)L.units.size() - 1;
+                }
             }
         } else if (m_dragging && m_selected >= 0 && m_selected < (int)L.units.size()) {
-            L.units[m_selected].tileX = tx;
-            L.units[m_selected].tileY = ty;
+            EditorUnit& u = L.units[m_selected];
+            if (Fits(u.type, tx - m_grabX, ty - m_grabY, m_selected)) {
+                u.tileX = tx - m_grabX;
+                u.tileY = ty - m_grabY;
+            }
         }
 
         if (g_mouse.rclicked && hit >= 0) {
             L.units.erase(L.units.begin() + hit);
             if (m_selected == hit) m_selected = -1;
             else if (m_selected > hit) --m_selected;
+            m_dragging = false;
         }
     }
 
     void OnMapDraw(const EditorMapView& v) override
     {
         const EditorLevel& L = g_editorLevel;
-        const int tilePx = (int)(v.zoom * kEditorTilePx);
         for (int i = 0; i < (int)L.units.size(); ++i) {
             const EditorUnit& u = L.units[i];
-            const RECT r = v.TileRect(u.tileX, u.tileY);
-            Gfx::Fill(r, TeamColor(u.team, 190));
-            Outline(r, i == m_selected ? Gfx::White : Gfx::Rgba(0, 0, 0, 200));
-            if (tilePx >= 24)
-                Gfx::Text(SowTypeName(u.type).substr(0, 4).c_str(), r, min(14, tilePx / 2),
-                          RGB(255, 255, 255), DT_CENTER);
+            DrawFootprint(v, u.type, u.tileX, u.tileY, TeamColor(u.team, 190),
+                          i == m_selected ? Gfx::White : Gfx::Rgba(0, 0, 0, 200), true);
+        }
+
+        // placement preview: green when it fits, red when not
+        int tx, ty;
+        const int type = PaletteType();
+        if (type && !m_dragging && v.MouseTile(tx, ty) && UnitAt(tx, ty) < 0) {
+            const bool ok = Fits(type, tx, ty, -1);
+            DrawFootprint(v, type, tx, ty, ok ? Gfx::Rgba(80, 230, 80, 90) : Gfx::Rgba(230, 60, 60, 90),
+                          Gfx::Rgba(255, 255, 255, 120), false);
         }
     }
 
 private:
-    int UnitAt(int tx, int ty) const
+    static void DrawFootprint(const EditorMapView& v, int type, int x, int y, Gfx::Color fill,
+                              Gfx::Color edge, bool label)
     {
-        const auto& units = g_editorLevel.units;
-        for (int i = (int)units.size() - 1; i >= 0; --i)
-            if (units[i].tileX == tx && units[i].tileY == ty) return i;
+        const EditorFootprint f = EditorUnitFootprint(type);
+        for (int dy = 0; dy < f.h; ++dy)
+            for (int dx = 0; dx < f.w; ++dx)
+                if (f.Covers(dx, dy)) Gfx::Fill(v.TileRect(x + dx, y + dy), fill);
+        const RECT a = v.TileRect(x, y), b = v.TileRect(x + f.w - 1, y + f.h - 1);
+        const RECT r = { a.left, a.top, b.right, b.bottom };
+        Outline(r, edge);
+        const int tilePx = (int)(v.zoom * kEditorTilePx);
+        if (label && tilePx * f.w >= 24)
+            Gfx::Text(SowTypeName(type).substr(0, f.w > 1 ? 12 : 4).c_str(), r, min(14, tilePx / 2),
+                      RGB(255, 255, 255), DT_CENTER | DT_END_ELLIPSIS);
+    }
+
+    int PaletteType() const
+    {
+        const auto& cats = EditorUnitCategories();
+        if (m_cat < 0 || m_cat >= (int)cats.size()) return 0;
+        const auto& types = cats[m_cat].types;
+        return (m_type >= 0 && m_type < (int)types.size()) ? types[m_type] : 0;
+    }
+
+    static int CategoryOf(int type)
+    {
+        const auto& cats = EditorUnitCategories();
+        for (int i = 0; i < (int)cats.size(); ++i)
+            if (IndexOf(cats[i].types, type) >= 0) return i;
         return -1;
     }
 
-    std::vector<int> m_placeable, m_products;
-    std::vector<std::string> m_placeableNames, m_productNames;
-    int  m_team = 0, m_type = 0, m_typeScroll = 0, m_selected = -1;
+    // unit whose footprint covers the tile (topmost first)
+    static int UnitAt(int tx, int ty)
+    {
+        const auto& units = g_editorLevel.units;
+        for (int i = (int)units.size() - 1; i >= 0; --i)
+            if (EditorUnitFootprint(units[i].type).Covers(tx - units[i].tileX, ty - units[i].tileY)) return i;
+        return -1;
+    }
+
+    // footprint inside the map and over no other unit (ignore = unit index to skip)
+    static bool Fits(int type, int x, int y, int ignore)
+    {
+        const EditorLevel& L = g_editorLevel;
+        const EditorFootprint f = EditorUnitFootprint(type);
+        if (x < 0 || y < 0 || x + f.w > L.tilesW || y + f.h > L.tilesH) return false;
+        for (int dy = 0; dy < f.h; ++dy)
+            for (int dx = 0; dx < f.w; ++dx) {
+                if (!f.Covers(dx, dy)) continue;
+                const int hit = UnitAt(x + dx, y + dy);
+                if (hit >= 0 && hit != ignore) return false;
+            }
+        return true;
+    }
+
+    std::vector<int> m_products;
+    std::vector<std::string> m_productNames;
+    int  m_team = 0, m_cat = 0, m_type = 0, m_typeScroll = 0, m_selected = -1;
+    int  m_grabX = 0, m_grabY = 0;
     bool m_dragging = false;
 };
 
@@ -214,7 +266,7 @@ protected:
         Heading("Terrain picture");
         if (Button("Import .jpg...")) {
             std::string path, error;
-            if (PickJpeg(path))
+            if (LevelEditor_PickFile(false, "JPEG images (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0All files\0*.*\0", "jpg", path))
                 m_status = LevelEditor_ImportMap(path.c_str(), error) ? "Imported " + path : "Error: " + error;
         }
         if (!m_status.empty()) Label(m_status.c_str(), Dim);
@@ -227,6 +279,8 @@ protected:
         sprintf_s(line, "Tiles: %d x %d", L.tilesW, L.tilesH);
         Label(line);
         Toggle("Show tile grid", m_grid);
+        IntField("Camera X", L.cameraX, 0, 1 << 20, 32);
+        IntField("Camera Y", L.cameraY, 0, 1 << 20, 32);
 
         Heading("Level");
         if (Button(m_confirmNew ? "Click again to clear everything" : "New level")) {
@@ -340,10 +394,11 @@ protected:
         const int cx = (int)v.ToLevelX(g_mouse.x), cy = (int)v.ToLevelY(g_mouse.y);
         const uint8_t value = g_mouse.down ? 1 : 0;
         const int r = m_radius;
-        for (int y = max(0, cy - r); y <= min(L.imageH - 1, cy + r); ++y)
-            for (int x = max(0, cx - r); x <= min(L.imageW - 1, cx + r); ++x)
+        const int W = L.OverlayW(), H = L.OverlayH();
+        for (int y = max(0, cy - r); y <= min(H - 1, cy + r); ++y)
+            for (int x = max(0, cx - r); x <= min(W - 1, cx + r); ++x)
                 if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r)
-                    L.overlay[(size_t)y * L.imageW + x] = value;
+                    L.overlay[(size_t)y * W + x] = value;
         m_dirty = true;
     }
 
@@ -353,7 +408,7 @@ protected:
         if (L.revision != m_revision) { m_revision = L.revision; m_dirty = true; }
         if (m_dirty || !Gfx::IsValid(m_tex)) RebuildPreview();
 
-        const RECT img = { v.ToScreenX(0), v.ToScreenY(0), v.ToScreenX((float)L.imageW), v.ToScreenY((float)L.imageH) };
+        const RECT img = { v.ToScreenX(0), v.ToScreenY(0), v.ToScreenX((float)L.OverlayW()), v.ToScreenY((float)L.OverlayH()) };
         if (m_maskOnly) Gfx::Fill(img, Gfx::Rgba(0, 0, 0), Gfx::BLEND_OPAQUE);
         if (Gfx::IsValid(m_tex)) Gfx::Draw(m_tex, img, nullptr, Gfx::Color{ 1, 1, 1, m_maskOnly ? 1.f : 0.55f });
 
@@ -378,11 +433,11 @@ private:
         Gfx::FreeTexture(m_tex);
         const EditorLevel& L = g_editorLevel;
         if (L.overlay.empty()) return;
-        const int w = (L.imageW + kStep - 1) / kStep, h = (L.imageH + kStep - 1) / kStep;
+        const int w = L.OverlayW() / kStep, h = L.OverlayH() / kStep;
         std::vector<DWORD> px((size_t)w * h);
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x)
-                px[(size_t)y * w + x] = L.overlay[(size_t)(y * kStep) * L.imageW + x * kStep] ? 0xFFFFFFFFu : 0;
+                px[(size_t)y * w + x] = L.overlay[(size_t)(y * kStep) * L.OverlayW() + x * kStep] ? 0xFFFFFFFFu : 0;
         m_tex = Gfx::CreateTextureBGRA(px.data(), w, h);
     }
 
@@ -432,7 +487,7 @@ protected:
         IntField("Credits", t.credits, 0, 999999, 500);
         IntField("Research points", t.researchPoints, 0, 999999, 100);
         IntField("Upgrade rate", t.upgradeRate, 0, 10000, 10);
-        Toggle("Engineers disabled", t.engineersDisabled);
+        Toggle("Advancers disabled", t.advancersDisabled);
         Heading("Can build turrets");
         for (int i = 0; i < 5; ++i) Toggle(turrets[i], t.canBuild[i]);
         Heading("Starting aircraft");

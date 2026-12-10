@@ -6,7 +6,9 @@
 #include "OpenSOWApp.h"
 #include "GameFrame.h"
 #include "SowGlobals.h"
+#include "Building.h"
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <memory>
 
@@ -25,6 +27,44 @@ static Gfx::Texture* s_mapTex;
 static bool s_fitPending = true;                      // fit the view once the map area is known
 static bool s_panning = false;
 static int  s_lastMX = 0, s_lastMY = 0;
+
+static std::string s_status;                         // top bar message
+static int s_statusTicks = 0;
+
+static void SetStatus(const std::string& text)
+{
+    s_status = text;
+    s_statusTicks = 60 * 6;
+}
+
+// ---- unit types ----
+std::vector<EditorUnitCategory>& EditorUnitCategories()
+{
+    static std::vector<EditorUnitCategory> s_categories = {
+        { "Buildings", { 100, 101, 102, 103, 104, 105, 106, 107, 108 } },
+        { "Towers",    { 25, 26, 27, 28, 29 } },
+        { "Units",     { 40, 41, 42, 43, 44, 45, 46 } },
+    };
+    return s_categories;
+}
+
+bool EditorIsBuilding(int type)
+{
+    return BuildingFootprint(type, nullptr, nullptr) != nullptr;
+}
+
+EditorFootprint EditorUnitFootprint(int type)
+{
+    EditorFootprint f;
+    int w = 1, h = 1;
+    const char* mask = BuildingFootprint(type, &w, &h);
+    if (mask && w > 0 && h > 0 && (int)strlen(mask) >= w * h) {
+        f.w = w;
+        f.h = h;
+        f.mask = mask;
+    }
+    return f;
+}
 
 // ---- map view ----
 RECT EditorMapView::TileRect(int tx, int ty) const
@@ -131,9 +171,15 @@ bool LevelEditor_ImportMap(const char* path, std::string& error)
     for (int y = 0; y < min(th, L.tilesH); ++y)
         for (int x = 0; x < min(tw, L.tilesW); ++x)
             tiles[(size_t)y * tw + x] = L.tiles[(size_t)y * L.tilesW + x];
-    if (w != L.imageW || h != L.imageH) L.overlay.assign((size_t)w * h, 0);
-    for (size_t i = L.units.size(); i-- > 0;)
-        if (L.units[i].tileX >= tw || L.units[i].tileY >= th) L.units.erase(L.units.begin() + i);
+    std::vector<uint8_t> overlay((size_t)tw * th * kEditorTilePx * kEditorTilePx, 0);
+    const int ow = tw * kEditorTilePx, oldW = L.OverlayW();
+    for (int y = 0; y < min(th, L.tilesH) * kEditorTilePx; ++y)
+        for (int x = 0; x < min(tw, L.tilesW) * kEditorTilePx; ++x)
+            overlay[(size_t)y * ow + x] = L.overlay[(size_t)y * oldW + x];
+    for (size_t i = L.units.size(); i-- > 0;) {
+        const EditorFootprint f = EditorUnitFootprint(L.units[i].type);
+        if (L.units[i].tileX + f.w > tw || L.units[i].tileY + f.h > th) L.units.erase(L.units.begin() + i);
+    }
 
     L.mapJpg = std::move(bytes);
     L.imageW = w;
@@ -141,12 +187,20 @@ bool LevelEditor_ImportMap(const char* path, std::string& error)
     L.tilesW = tw;
     L.tilesH = th;
     L.tiles = std::move(tiles);
+    L.overlay = std::move(overlay);
     ++L.revision;
 
     Gfx::FreeTexture(s_mapTex);
     s_mapTex = Gfx::CreateTextureBGRA(px.data(), w, h);
     FitView();
     return true;
+}
+
+void LevelEditor_LevelLoaded()
+{
+    ++g_editorLevel.revision;
+    Gfx::FreeTexture(s_mapTex);
+    s_fitPending = true;
 }
 
 // Terrain texture, rebuilt from the JPEG after a device reset or on return to the editor
@@ -267,14 +321,23 @@ void LevelEditor_StateHandler()
     TextUi_Box(bar, Panel, Edge);
     char title[300];
     sprintf_s(title, "LEVEL EDITOR  -  %s", g_editorLevel.name.c_str());
-    Gfx::Text(title, RECT{ Pad * 2, 0, g_screenW / 2, kBarH }, Font + 3, Accent, DT_LEFT | DT_END_ELLIPSIS);
+    Gfx::Text(title, RECT{ Pad * 2, 0, g_screenW / 3, kBarH }, Font + 3, Accent, DT_LEFT | DT_END_ELLIPSIS);
     const int bw = 150, bh = kBarH - 12;
     const RECT backBtn   = TextUi_Rect(g_screenW - Pad - bw, 6, bw, bh);
     const RECT exportBtn = TextUi_Rect(backBtn.left - Pad - bw, 6, bw, bh);
-    if (BarButton(exportBtn, "Export level")) {
-        // blank for now: will write g_editorLevel as .sowlvl (SowLevel.h)
-    }
+    const RECT importBtn = TextUi_Rect(exportBtn.left - Pad - bw, 6, bw, bh);
+    static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
+    std::string path, error;
+    if (BarButton(importBtn, "Import level") && LevelEditor_PickFile(false, kFilter, "sowlvl", path))
+        SetStatus(LevelEditor_LoadFile(path.c_str(), error) ? "Loaded " + path : "Import failed: " + error);
+    if (BarButton(exportBtn, "Export level") && LevelEditor_PickFile(true, kFilter, "sowlvl", path))
+        SetStatus(LevelEditor_SaveFile(path.c_str(), error) ? "Saved " + path : "Export failed: " + error);
     const bool leave = BarButton(backBtn, "Back to menu");
+    if (s_statusTicks > 0) {
+        s_statusTicks -= max(0, g_ticks);
+        Gfx::Text(s_status.c_str(), RECT{ g_screenW / 3, 0, importBtn.left - Pad, kBarH }, Font, Dim,
+                  DT_RIGHT | DT_END_ELLIPSIS);
+    }
 
     TextUi_Box(tabs, Panel, Edge);
     for (int i = 0; i < (int)s_windows.size(); ++i) {

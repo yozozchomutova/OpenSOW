@@ -35,5 +35,5 @@ private:
     bool    m_tracking = false;
     volatile bool m_building = false;
     bool    m_buildOk = false;
-    CString m_buildRoot, m_buildMsg;
+    std::string m_buildRoot, m_buildMsg;
 };

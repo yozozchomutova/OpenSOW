@@ -1,10 +1,11 @@
-// LauncherDlg.cpp - start window (616x353), plain Win32 modal dialog drawn with GDI
+// LauncherDlg.cpp - start window (616x353), plain Win32 modal dialog drawn with GDI (Windows only for now)
 #include "LauncherDlg.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
 #include "Sound.h"
 #include "AssetBuilder.h"
 #include "Renderer.h"
+#include "Ini.h"
 #include <windowsx.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -167,11 +168,11 @@ void CLauncherDlg::OnInit()
         SetRect(&m_btn[i], x, y, x + w, y + h);
 
     // client area kWndW x kWndH, centred on the work area
-    CRect rc(0, 0, kWndW, kWndH), work;
+    RECT rc = { 0, 0, kWndW, kWndH }, work = {};
     AdjustWindowRectEx(&rc, (DWORD)GetWindowLongA(m_hWnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongA(m_hWnd, GWL_EXSTYLE));
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
-    SetWindowPos(m_hWnd, NULL, work.left + (work.Width() - rc.Width()) / 2, work.top + (work.Height() - rc.Height()) / 2,
-                 rc.Width(), rc.Height(), SWP_NOZORDER);
+    SetWindowPos(m_hWnd, NULL, work.left + ((work.right - work.left) - (rc.right - rc.left)) / 2, work.top + ((work.bottom - work.top) - (rc.bottom - rc.top)) / 2,
+                 (rc.right - rc.left), (rc.bottom - rc.top), SWP_NOZORDER);
 }
 
 int CLauncherDlg::HitTest(POINT pt) const
@@ -245,12 +246,12 @@ void CLauncherDlg::OnClick(POINT pt)
     switch (btn) {
     case BTN_LAUNCH:
         if (theApp.m_bAssetsReady) EndDialog(m_hWnd, IDOK);
-        else MessageBoxA(m_hWnd, "OpenSOWData has not been built yet:\n" + g_strCDRoot +
-                         "\n\nUse \"Build assets\" first.", "Launch", MB_OK | MB_ICONEXCLAMATION);
+        else MessageBoxA(m_hWnd, ("OpenSOWData has not been built yet:\n" + g_strCDRoot +
+                         "\n\nUse \"Build assets\" first.").c_str(), "Launch", MB_OK | MB_ICONEXCLAMATION);
         break;
     case BTN_BUILD:  StartBuild(); break;
-    case BTN_GITHUB: ShellExecuteA(m_hWnd, "open", kGithubUrl, NULL, NULL, SW_SHOWNORMAL); break;
-    case BTN_EXIT:   Sleep(100); EndDialog(m_hWnd, IDCANCEL); break;
+    case BTN_GITHUB: SowOpenUrl(kGithubUrl); break;
+    case BTN_EXIT:   SDL_Delay(100); EndDialog(m_hWnd, IDCANCEL); break;
     }
 }
 
@@ -258,22 +259,22 @@ void CLauncherDlg::OnClick(POINT pt)
 // The only place that reads Data\.
 void CLauncherDlg::StartBuild()
 {
-    const CString root = SowOriginalDataRoot();
-    if (root.IsEmpty()) {
+    const std::string root = SowOriginalDataRoot();
+    if (root.empty()) {
         MessageBoxA(m_hWnd, "The original Data folder (with Data\\generic.file) was not found next to "
                     "the game or OpenSOWData.", "Build assets", MB_OK | MB_ICONERROR);
         return;
     }
-    const CString msg = "Export the original game data into open formats?\n\n"
+    const std::string msg = "Export the original game data into open formats?\n\n"
                         "From: " + root + "Data\\\nTo: " + g_strCDRoot + "\n\n"
                         "Existing files there will be overwritten (settings and savegames are kept).";
-    if (MessageBoxA(m_hWnd, msg, "Build assets", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (MessageBoxA(m_hWnd, msg.c_str(), "Build assets", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
     m_buildRoot = root;
     m_building = true;
     m_hover = -1;
     InvalidateRect(m_hWnd, NULL, FALSE);
-    auto worker = [](LPVOID p) -> DWORD {
+    auto worker = [](void* p) -> int {
         CLauncherDlg* self = (CLauncherDlg*)p;
         AssetBuildResult r = BuildAssets(self->m_buildRoot, g_strCDRoot);
         self->m_buildOk = r.ok;
@@ -281,7 +282,7 @@ void CLauncherDlg::StartBuild()
         PostMessageA(self->m_hWnd, WM_APP_BUILD_DONE, 0, 0);
         return 0;
     };
-    if (HANDLE t = CreateThread(NULL, 0, worker, this, 0, NULL)) { CloseHandle(t); return; }
+    if (SDL_Thread* t = SDL_CreateThread(worker, "BuildAssets", this)) { SDL_DetachThread(t); return; }
     m_building = false;
     MessageBoxA(m_hWnd, "Cannot start the build.", "Build assets", MB_OK | MB_ICONERROR);
 }
@@ -291,8 +292,8 @@ void CLauncherDlg::OnBuildDone()
     m_building = false;
     theApp.RecheckAssets();                          // Launch works once the marker is there
     InvalidateRect(m_hWnd, NULL, FALSE);
-    const CString text = (m_buildOk ? "Assets built successfully.\n\n" : "Building assets failed.\n\n") + m_buildMsg;
-    MessageBoxA(m_hWnd, text, "Build assets", MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
+    const std::string text = (m_buildOk ? "Assets built successfully.\n\n" : "Building assets failed.\n\n") + m_buildMsg;
+    MessageBoxA(m_hWnd, text.c_str(), "Build assets", MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
 }
 
 // GPU used by the game: [Display] Gpu in SOWApp.ini, empty = high performance GPU
@@ -303,8 +304,7 @@ void CLauncherDlg::InitGpuList()
                             kGpuRect.left, kGpuRect.top, kGpuRect.right - kGpuRect.left, 200,
                             m_hWnd, (HMENU)IDC_GPU, theApp.m_hInstance, NULL);
     SendMessageA(m_gpu, WM_SETFONT, (WPARAM)m_small, FALSE);
-    char cur[256] = {};
-    GetPrivateProfileStringA("Display", "Gpu", "", cur, sizeof cur, SowIniPath());
+    const std::string cur = IniGetString(SowIniPath(), "Display", "Gpu");
     SendMessageA(m_gpu, CB_ADDSTRING, 0, (LPARAM)kGpuAuto);
     int sel = 0;
     for (const std::string& name : Gfx::Adapters()) {
@@ -319,5 +319,5 @@ void CLauncherDlg::OnGpuChanged()
     const int sel = (int)SendMessageA(m_gpu, CB_GETCURSEL, 0, 0);
     char name[256] = {};
     if (sel > 0) SendMessageA(m_gpu, CB_GETLBTEXT, sel, (LPARAM)name);
-    WritePrivateProfileStringA("Display", "Gpu", name, SowIniPath());
+    IniSetString(SowIniPath(), "Display", "Gpu", name);
 }

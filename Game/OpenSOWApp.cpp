@@ -5,13 +5,17 @@
 #include "GameFrame.h"
 #include "LauncherDlg.h"
 #include <cstdarg>
+#include <SDL3/SDL_main.h>                          // SDL provides WinMain / main and calls main() below
 
 COpenSOWApp theApp;
 
-int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int)
+int main(int argc, char* argv[])
 {
-    theApp.m_hInstance = hInst;
-    return theApp.InitInstance() ? theApp.Run() : 0;
+    theApp.m_argc = argc;
+    theApp.m_argv = argv;
+    const int ret = theApp.InitInstance() ? theApp.Run() : 0;
+    theApp.ExitInstance();
+    return ret;
 }
 
 // ---------------------------------------------------------------------------
@@ -32,50 +36,80 @@ void SowLog(const char* fmt, ...)
     OutputDebugStringA(buf);
     OutputDebugStringA("\n");
     if (s_log) {
-        fprintf(s_log, "[%8lu] %s\n", GetTickCount(), buf);
+        fprintf(s_log, "[%8lu] %s\n", (unsigned long)SDL_GetTicks(), buf);
         fflush(s_log);
     }
 }
 
-static HWND MainHwnd() { return theApp.m_pMainWnd ? theApp.m_pMainWnd->m_hWnd : NULL; }
-
-int AfxMessageBox(const char* text, UINT type)
+std::string StrFormat(const char* fmt, ...)
 {
-    if (!(type & MB_ICONMASK)) type |= (type & MB_TYPEMASK) == MB_OK ? MB_ICONEXCLAMATION : MB_ICONQUESTION;
-    return MessageBoxA(MainHwnd() ? MainHwnd() : GetActiveWindow(), text, "OpenSOW", type);
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return std::string();
+    std::string s(n, '\0');
+    va_start(ap, fmt);
+    vsnprintf(&s[0], n + 1, fmt, ap);
+    va_end(ap);
+    return s;
 }
 
-bool FatalError(const CString& msg)
+static SDL_Window* MainWindow() { return theApp.m_pMainWnd ? theApp.m_pMainWnd->m_window : NULL; }
+
+int SowMessageBox(const char* text, UINT type)
 {
-    SowLog("ERROR: %s", (LPCSTR)msg);
-    MessageBoxA(MainHwnd(), "OpenSOW: " + msg, "Error", MB_ICONEXCLAMATION);
+    if (!(type & MB_ICONMASK)) type |= (type & MB_TYPEMASK) == MB_OK ? MB_ICONEXCLAMATION : MB_ICONQUESTION;
+    return SowShowMessageBox(MainWindow(), "OpenSOW", text, type);
+}
+
+bool FatalError(const std::string& msg)
+{
+    SowLog("ERROR: %s", msg.c_str());
+    SowShowMessageBox(MainWindow(), "Error", ("OpenSOW: " + msg).c_str(), MB_ICONEXCLAMATION);
     return false;
 }
 
-static bool HrError(const char* api, const CString& msg, HRESULT hr)
+static bool HrError(const char* api, const std::string& msg, HRESULT hr)
 {
     if (SUCCEEDED(hr)) return false;
-    CString s;
-    s.Format("%s\n%s error 0x%08lX", (LPCSTR)msg, api, (unsigned long)hr);
-    return FatalError(s);
+    return FatalError(StrFormat("%s\n%s error 0x%08lX", msg.c_str(), api, (unsigned long)hr));
 }
-bool GfxError(const CString& msg, HRESULT hr) { return HrError("Graphics", msg, hr); }
-bool DIError(const CString& msg, HRESULT hr)  { return HrError("Input", msg, hr); }
-bool DSError(const CString& msg, HRESULT hr)  { return HrError("Audio (XAudio2)", msg, hr); }
+bool GfxError(const std::string& msg, HRESULT hr) { return HrError("Graphics", msg, hr); }
 
-bool FileExists(const CString& p)
+bool FileExists(const std::string& p)
 {
-    struct _stat st;
-    return _stat(p, &st) == 0;
+    SDL_PathInfo info;
+    return !p.empty() && SDL_GetPathInfo(SowNativePath(p).c_str(), &info);
+}
+
+bool ReadFileBytes(const std::string& path, std::vector<BYTE>& out)
+{
+    out.clear();
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    BYTE buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+    fclose(f);
+    return true;
+}
+
+bool WriteFileBytes(const std::string& path, const void* data, size_t n)
+{
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = fwrite(data, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
 }
 
 void ResetGameTimer() { g_dwStartTime = SowTimeUs(); }
 
 bool RequestQuit()
 {
-    if (HWND h = MainHwnd()) return PostMessageA(h, WM_CLOSE, 0, 0) != 0;
-    PostQuitMessage(0);
-    return false;
+    SDL_Event e = {};
+    e.type = SDL_EVENT_QUIT;
+    return SDL_PushEvent(&e);
 }
 
 // ---------------------------------------------------------------------------
@@ -84,38 +118,19 @@ bool RequestQuit()
 // g_strCDRoot = OpenSOWData with trailing '\', also the current directory.
 // ---------------------------------------------------------------------------
 
-static CString ExeDir()
+static std::string FullPath(std::string c)
 {
-    char exe[MAX_PATH];
-    GetModuleFileNameA(NULL, exe, MAX_PATH);
-    CString dir(exe);
-    return dir.Left(dir.ReverseFind('\\'));
-}
-
-static CString CurrentDir()
-{
-    char cwd[MAX_PATH];
-    GetCurrentDirectoryA(MAX_PATH, cwd);
-    return cwd;
-}
-
-static CString FullPath(CString c)
-{
-    c.TrimRight("\\/");
-    char full[MAX_PATH];
-    if (c.IsEmpty() || !GetFullPathNameA(c, MAX_PATH, full, NULL)) return CString();
-    c = full;
-    c.TrimRight("\\/");
+    while (!c.empty() && (c.back() == '\\' || c.back() == '/')) c.pop_back();
     return c;
 }
 
 // OpenSOWData under dir, or dir itself
-static bool CheckOpenData(const CString& dir, CString& out)
+static bool CheckOpenData(const std::string& dir, std::string& out)
 {
-    CString c = FullPath(dir);
-    if (c.IsEmpty()) return false;
+    std::string c = FullPath(dir);
+    if (c.empty()) return false;
     if (FileExists(c + "\\OpenSOWData\\" SOW_DATA_MARKER)) { out = c + "\\OpenSOWData"; return true; }
-    if (!_stricmp(c.Mid(c.ReverseFind('\\') + 1), "OpenSOWData") && FileExists(c + "\\" SOW_DATA_MARKER)) {
+    if (!_stricmp((c.substr((int)c.find_last_of("\\/") + 1)).c_str(), "OpenSOWData") && FileExists(c + "\\" SOW_DATA_MARKER)) {
         out = c;
         return true;
     }
@@ -123,67 +138,67 @@ static bool CheckOpenData(const CString& dir, CString& out)
 }
 
 // Folder holding the original Data\ (only for "Build assets")
-static bool CheckOriginalData(const CString& dir, CString& out)
+static bool CheckOriginalData(const std::string& dir, std::string& out)
 {
-    CString c = FullPath(dir);
-    if (c.IsEmpty() || !FileExists(c + "\\Data\\generic.file")) return false;
+    std::string c = FullPath(dir);
+    if (c.empty() || !FileExists(c + "\\Data\\generic.file")) return false;
     out = c;
     return true;
 }
 
 // dir, its parents, then the current directory
-static bool Search(bool (*check)(const CString&, CString&), CString& out)
+static bool Search(bool (*check)(const std::string&, std::string&), std::string& out)
 {
-    for (CString dir = ExeDir();;) {
+    for (std::string dir = SowExeDir();;) {
         if (check(dir, out)) return true;
-        int slash = dir.ReverseFind('\\');
+        int slash = (int)dir.find_last_of("\\/");
         if (slash <= 0) break;
-        dir = dir.Left(slash);
+        dir = dir.substr(0, slash);
     }
-    return check(CurrentDir(), out);
+    return check(SowCurrentDir(), out);
 }
 
 bool COpenSOWApp::LocateGameFolder()
 {
-    CString found;
+    std::string found;
     m_bAssetsReady = Search(CheckOpenData, found);
     if (!m_bAssetsReady) {
-        CString orig;                                // not built yet: next to the original data
+        std::string orig;                            // not built yet: next to the original data
         if (!Search(CheckOriginalData, orig)) return false;
         found = orig + "\\OpenSOWData";
     }
     g_strCDRoot = found + "\\";
-    if (m_bAssetsReady) SetCurrentDirectoryA(found);
+    if (m_bAssetsReady) SowSetCurrentDir(found);
     return true;
 }
 
 bool COpenSOWApp::RecheckAssets()
 {
     m_bAssetsReady = FileExists(g_strCDRoot + SOW_DATA_MARKER);
-    if (m_bAssetsReady) SetCurrentDirectoryA(g_strCDRoot);
+    if (m_bAssetsReady) SowSetCurrentDir(g_strCDRoot);
     return m_bAssetsReady;
 }
 
 // Original Data\ root with trailing '\', empty if not found
-CString SowOriginalDataRoot()
+std::string SowOriginalDataRoot()
 {
-    CString orig;
+    std::string orig;
     if (Search(CheckOriginalData, orig)) return orig + "\\";
-    CString parent = g_strCDRoot.Left(g_strCDRoot.GetLength() - 1);
-    parent = parent.Left(parent.ReverseFind('\\') + 1);
-    if (!parent.IsEmpty() && CheckOriginalData(parent, orig)) return orig + "\\";
-    return CString();
+    std::string parent = g_strCDRoot.substr(0, (int)g_strCDRoot.size() - 1);
+    parent = parent.substr(0, (int)parent.find_last_of("\\/") + 1);
+    if (!parent.empty() && CheckOriginalData(parent, orig)) return orig + "\\";
+    return std::string();
 }
 
-static CString UserDir(const char* sub)
+static std::string UserDir(const char* sub)
 {
-    CString d = g_strCDRoot + sub;
-    if (GetFileAttributesA(g_strCDRoot) != INVALID_FILE_ATTRIBUTES) CreateDirectoryA(d, NULL);
+    std::string d = g_strCDRoot + sub;
+    if (SowIsDir(g_strCDRoot)) SowMakeDirs(d);
     return d + "\\";
 }
-CString SowConfigDir()   { return UserDir("Config"); }
-CString SowSaveGameDir() { return UserDir("SaveGame"); }
-CString SowIniPath()     { return SowConfigDir() + "SOWApp.ini"; }
+std::string SowConfigDir()   { return UserDir("Config"); }
+std::string SowSaveGameDir() { return UserDir("SaveGame"); }
+std::string SowIniPath()     { return SowConfigDir() + "SOWApp.ini"; }
 
 // ---------------------------------------------------------------------------
 // Startup and main loop
@@ -191,8 +206,8 @@ CString SowIniPath()     { return SowConfigDir() + "SOWApp.ini"; }
 
 void COpenSOWApp::ParseOptions()
 {
-    for (int i = 1; i < __argc; ++i) {
-        const char* a = __argv[i];
+    for (int i = 1; i < m_argc; ++i) {
+        const char* a = m_argv[i];
         if (!_stricmp(a, "-window"))          g_opt.displayMode = DM_WINDOWED;
         else if (!_stricmp(a, "-fullwindow")) g_opt.displayMode = DM_BORDERLESS;
         else if (!_stricmp(a, "-fullscreen")) g_opt.displayMode = DM_FULLSCREEN;
@@ -201,17 +216,23 @@ void COpenSOWApp::ParseOptions()
 
 BOOL COpenSOWApp::InitInstance()
 {
-    if (!LocateGameFolder()) g_strCDRoot = ExeDir() + "\\OpenSOWData\\";
-    CreateDirectoryA(g_strCDRoot, NULL);
-    s_log = fopen(g_strCDRoot + "OpenSOW_Log.txt", "w");
+    if (!LocateGameFolder()) g_strCDRoot = SowExeDir() + "\\OpenSOWData\\";
+    SowMakeDirs(g_strCDRoot);
+    s_log = fopen(SowNativePath(g_strCDRoot + "OpenSOW_Log.txt").c_str(), "w");
+    const int sdlVer = SDL_GetVersion();
+    SowLog("SDL %d.%d.%d", SDL_VERSIONNUM_MAJOR(sdlVer), SDL_VERSIONNUM_MINOR(sdlVer), SDL_VERSIONNUM_MICRO(sdlVer));
     ParseOptions();
+
+    SDL_SetAppMetadata("OpenSOW", SOW_PROJECT_VERSION, "com.opensow.game");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "128");          // sow.ico
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "128");
+    if (!SDL_Init(SDL_INIT_VIDEO)) return FatalError(std::string("SDL_Init failed: ") + SDL_GetError());
     g_bStarted = true;
 
     if (CLauncherDlg().DoModal() != IDOK) return FALSE;
-    Sleep(500);                                      // let the click sound finish
+    SDL_Delay(500);                                  // let the click sound finish
 
     m_pMainWnd = new CGameFrame;
-    m_pMainWnd->ShowWindow(SW_SHOWNORMAL);
     return TRUE;
 }
 
@@ -221,27 +242,35 @@ int COpenSOWApp::Run()
     if (!frame->Init()) {
         SowLog("Init failed");
         frame->Shutdown();
-        if (::IsWindow(frame->m_hWnd)) frame->DestroyWindow();
         return 1;
     }
     SowLog("Init OK (%dx%d)", g_screenW, g_screenH);
     ResetGameTimer();
 
-    for (MSG msg;;) {
-        if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) return (int)msg.wParam;
-            TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+    for (SDL_Event e;;) {
+        const bool paused = g_pauseWhenMinimized && (SDL_GetWindowFlags(frame->m_window) & SDL_WINDOW_MINIMIZED);
+        if (paused) SDL_WaitEvent(NULL);
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT) {
+                frame->Shutdown();
+                return 0;
+            }
+            frame->HandleEvent(e);
         }
-        else if (g_pauseWhenMinimized && frame->IsIconic())
-            WaitMessage();
-        else if (!frame->Tick())
-            RequestQuit();
+        if (!paused && !frame->Tick()) RequestQuit();
     }
+}
+
+void COpenSOWApp::ExitInstance()
+{
+    delete m_pMainWnd;
+    m_pMainWnd = NULL;
+    if (s_log) { fclose(s_log); s_log = NULL; }
+    SDL_Quit();
 }
 
 CGameFrame* COpenSOWApp::GetGameFrame()
 {
     if (!m_pMainWnd) FatalError("FATAL ERROR: failed to GetGameFrame. (try to reboot and run the game again.)");
-    return (CGameFrame*)m_pMainWnd;
+    return m_pMainWnd;
 }

@@ -1,6 +1,12 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
+    <Filter Include="ENet">
+      <UniqueIdentifier>{e6feaf7a-cba9-4bfd-a420-3baf143db9de}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Vulkan">
+      <UniqueIdentifier>{3b8e1f5c-7a2d-4c9e-9f41-6d0a2e7b51c3}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source Files">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -13,6 +19,77 @@
       <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
       <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
     </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="ENet\callbacks.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\compress.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\host.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\list.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\packet.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\peer.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\protocol.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="ENet\win32.c">
+      <Filter>ENet</Filter>
+    </ClCompile>
+    <ClCompile Include="Vulkan\volk\volk.c">
+      <Filter>Vulkan</Filter>
+    </ClCompile>
+    <ClInclude Include="Vulkan\volk\volk.h">
+      <Filter>Vulkan</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\callbacks.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\enet.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\list.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\protocol.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\time.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\types.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\utility.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClInclude Include="ENet\include\enet\win32.h">
+      <Filter>ENet</Filter>
+    </ClInclude>
+    <ClCompile Include="Game\Net.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\NetworkLobby.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClInclude Include="Game\Net.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\NetProtocol.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\NetworkLobby.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Game\Aircraft.cpp">
@@ -78,6 +155,9 @@
     <ClCompile Include="Game\LevelEditor.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\LevelEditorIO.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Game\LevelEditorWindows.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -99,7 +179,13 @@
     <ClCompile Include="Game\Projectile.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Game\RawInput.cpp">
+    <ClCompile Include="Game\Input.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\Ini.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\Platform.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\SaveGame.cpp">
@@ -227,9 +313,6 @@
     <ClInclude Include="Game\UiWindow.h">
       <Filter>Source Files</Filter>
     </ClInclude>
-    <ClInclude Include="Game\MfcLite.h">
-      <Filter>Source Files</Filter>
-    </ClInclude>
     <ClInclude Include="Game\MissionLogic.h">
       <Filter>Source Files</Filter>
     </ClInclude>
@@ -245,7 +328,13 @@
     <ClInclude Include="Game\Projectile.h">
       <Filter>Source Files</Filter>
     </ClInclude>
-    <ClInclude Include="Game\RawInput.h">
+    <ClInclude Include="Game\Input.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\Ini.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\Platform.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\SaveArchive.h">

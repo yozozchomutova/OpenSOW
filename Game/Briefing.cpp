@@ -11,11 +11,13 @@
 #include "SpriteFont.h"
 #include "SgvPlayer.h"
 #include "TextUi.h"
+#include "LevelEditor.h"
 #include <clocale>
 
 CBriefing     g_Briefing;
 CPlayerConfig g_PlayerCfg;
 int g_curLand = 0;
+std::string g_customLevelPath;                          // picked by "Load .sowlvl"
 
 // ---- screen resources ----
 static SowSurface* g_pBriefingPic = NULL;     // briefing.srf (world map)
@@ -121,16 +123,16 @@ static void DrawTitle(const char* title, const char* coords, SIZE* szTitle, SIZE
 //  Splits `text` into lines narrower than maxWidth pixels in g_hFontCourier16.
 //  Quirk kept: after a wrap the new line's first character isn't measured.
 // ===========================================================================
-static void WordWrap(const CString& text, int* starts, int* ends, int maxWidth)
+static void WordWrap(const std::string& text, int* starts, int* ends, int maxWidth)
 {
     setlocale(LC_CTYPE, "czech");
     HDC dc = GetDC(NULL);
     HGDIOBJ old = SelectObject(dc, g_hFontCourier16);
     SetBkMode(dc, TRANSPARENT);
 
-    CString line, fit;                                 // line being built / last part that fitted
+    std::string line, fit;                             // line being built / last part that fitted
     int state = 1, start = 0, k = 0;
-    const int len = text.GetLength();
+    const int len = (int)text.size();
     for (int i = 0; i < len && k < 50; ++i) {
         const bool last = i >= len - 1;
         if (state == 1) {
@@ -139,14 +141,14 @@ static void WordWrap(const CString& text, int* starts, int* ends, int maxWidth)
                 line += ch;
             else {
                 SIZE sz = {};
-                GetTextExtentPoint32A(dc, line, line.GetLength(), &sz);
+                GetTextExtentPoint32A(dc, line.c_str(), (int)line.size(), &sz);
                 if (sz.cx < maxWidth) {
                     fit = line;
                     line += ' ';
-                    if (last) { start += fit.GetLength(); ends[k] = start + 1; }
+                    if (last) { start += (int)fit.size(); ends[k] = start + 1; }
                 } else {                               // too wide: break after `fit`
                     state = 0;
-                    start += fit.GetLength();
+                    start += (int)fit.size();
                     i = start;
                     ends[k++] = start;
                 }
@@ -157,7 +159,7 @@ static void WordWrap(const CString& text, int* starts, int* ends, int maxWidth)
             else if (text[i] != ' ') {
                 starts[k] = i;
                 start = i + 1;
-                line.Empty(); fit.Empty();
+                line.clear(); fit.clear();
                 state = 1;
             }
         }
@@ -452,6 +454,23 @@ bool CBriefing::MapScreen()
         DrawSpriteAdd(cx + g_scrollX, cy + g_scrollY, false, g_landsButtons[BTN_BACK], Gfx::Screen, 0);
     if (KeyHit(DIK_ESCAPE)) goto back;
 
+    // "Load .sowlvl" below the map: pick a custom level
+    {
+        const int w = 160, h = 24;
+        const int y = min(LayoutY() + LAYOUT_H + 8, g_screenH - h - 8);
+        const RECT r = TextUi_Rect(g_screenW / 2 - w / 2, y, w, h);
+        const bool hover = TextUi_Hit(r, mx, my);
+        TextUi_Box(r, RGB(0, 0, 0), hover ? RGB(255, 255, 255) : RGB(90, 90, 90));
+        TextUi_Label(r, "Load .sowlvl", RGB(255, 255, 255), 16, DT_CENTER);
+        static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
+        std::string path;
+        if (hover && g_mouse.clicked && LevelEditor_PickFile(false, kFilter, "sowlvl", path)) {
+            g_customLevelPath = path;
+            m_land = 0;                                // land 0 + path: Tick starts the custom mission
+            return false;
+        }
+    }
+
     if (m_land != s_hovered) {                         // new land under the mouse: restart typing
         m_land = s_hovered;
         SetLand(s_hovered);
@@ -461,12 +480,12 @@ bool CBriefing::MapScreen()
     if (m_land == -1) return true;
 
     // land name and coordinates, typed one character per tick
-    DrawTitle(m_title.Left(m_budget), m_coords.Left(m_budget), &szTitle, &szCoords);
-    if (m_title.Left(m_budget).GetLength() != m_title.GetLength()) {
+    DrawTitle(m_title.substr(0, max(m_budget, 0)).c_str(), m_coords.substr(0, max(m_budget, 0)).c_str(), &szTitle, &szCoords);
+    if (m_budget < (int)m_title.size()) {
         TypeSound(2);
         DrawTypingCursor(g_screenW / 2 + szTitle.cx / 2, oy + 0x64, 2);
     }
-    if (m_coords.Left(m_budget).GetLength() != m_coords.GetLength()) {
+    if (m_budget < (int)m_coords.size()) {
         TypeSound(2);
         DrawTypingCursor(g_screenW / 2 + szCoords.cx / 2, oy + 0x78, 2);
     }
@@ -514,7 +533,7 @@ bool CBriefing::BriefingScreen()
     if (!m_sndBlink) { g_Sound.Play(SND_BLINK); m_sndBlink = true; }
 
     SIZE szTitle, szCoords;
-    DrawTitle(m_title, m_coords, &szTitle, &szCoords);
+    DrawTitle(m_title.c_str(), m_coords.c_str(), &szTitle, &szCoords);
     if (!m_sndLocation) { g_Sound.Play(SND_LOCATION); m_sndLocation = true; }
 
     // ---- 1. marker zoom ----
@@ -617,17 +636,18 @@ bool CBriefing::BriefingScreen()
 
 // One wrapped line of the briefing/goal text, typed 2 ticks per character
 // (inlined twice in 0x00439750). Returns false when the budget ran out.
-bool CBriefing::DrawTypedLine(const CString& text, int start, int end, int x, int y)
+bool CBriefing::DrawTypedLine(const std::string& text, int start, int end, int x, int y)
 {
-    CString line = text.Mid(start, end - start);
-    if (line.IsEmpty()) return false;
-    CString shown = line.Left(m_budget / 2);
-    m_budget -= shown.GetLength() * 2;
-    if (shown.IsEmpty()) return false;
+    if (start < 0 || start >= (int)text.size() || end <= start) return false;
+    std::string line = text.substr(start, end - start);
+    if (line.empty()) return false;
+    std::string shown = line.substr(0, max(m_budget / 2, 0));
+    m_budget -= (int)shown.size() * 2;
+    if (shown.empty()) return false;
 
-    const SIZE sz = Gfx::TextSize(shown, g_hFontCourier16);
-    TextShadowed(x, y, shown);
-    if (shown.GetLength() != line.GetLength()) {
+    const SIZE sz = Gfx::TextSize(shown.c_str(), g_hFontCourier16);
+    TextShadowed(x, y, shown.c_str());
+    if ((int)shown.size() != (int)line.size()) {
         DrawTypingCursor(x + sz.cx, y + 10);
         TypeSound(1);
         TypeSound(1);
@@ -651,9 +671,8 @@ void CPlayerConfig::SetDefaults()
     m_land[1] = m_land[2] = m_land[9] = LAND_AVAILABLE;   // Kanada, Maroko, Švédsko
 }
 
-bool CPlayerConfig::Serialize(CFile& f, bool storing)
+bool CPlayerConfig::Serialize(BYTE* buf, bool storing)
 {
-    BYTE buf[317];
     if (storing) {
         int n = 0;
         *(WORD*)(buf + n) = 1;      n += 2;
@@ -670,11 +689,9 @@ bool CPlayerConfig::Serialize(CFile& f, bool storing)
             buf[n++] = (BYTE)Random(256);
         }
         for (int i = 0; i < 0x71; ++i) buf[n++] = (BYTE)Random(256);
-        f.Write(buf, n);
         return true;
     }
 
-    if (f.Read(buf, sizeof buf) != sizeof buf) return false;   // CArchiveException::endOfFile
     if (*(WORD*)(buf + 2) != 0x1D6C) return false;              // badSchema
     bool bad = false;
     int n = 4 + 79;
@@ -694,28 +711,24 @@ bool CPlayerConfig::Serialize(CFile& f, bool storing)
 
 void CPlayerConfig::Load()
 {
-    CFile f;
-    if (!f.Open(SowSaveGameDir() + "player.cfg", CFile::modeRead)) {   // NOT original: OpenSOWData\SaveGame
+    std::vector<BYTE> data;
+    if (!ReadFileBytes(SowSaveGameDir() + "player.cfg", data)) {   // NOT original: OpenSOWData\SaveGame
         SetDefaults();                                 // no file: defaults, and create it
         Save();
         return;
     }
-    if (Serialize(f, false)) return;
-    // the original catches the CArchiveException, reports it and then falls
-    // through to the defaults like a missing file
+    if (data.size() >= FILE_SIZE && Serialize(data.data(), false)) return;
+    // the original reports the archive error and falls through to the defaults
     FatalError("Cannot load player config.\nCause: bad file");   // 0x004A7720 + 0x0049FB24
-    f.Close();
     SetDefaults();
     Save();
 }
 
 void CPlayerConfig::Save()
 {
-    const CString path = SowSaveGameDir() + "player.cfg";   // NOT original: OpenSOWData\SaveGame (created there)
-    CFile f;
-    if (!f.Open(path, CFile::modeCreate | CFile::modeWrite)) {
+    const std::string path = SowSaveGameDir() + "player.cfg";   // NOT original: OpenSOWData\SaveGame (created there)
+    BYTE buf[FILE_SIZE];
+    Serialize(buf, true);
+    if (!WriteFileBytes(path, buf, sizeof buf))
         FatalError("UnableToOpenFile '" + path + "'");
-        return;
-    }
-    Serialize(f, true);
 }

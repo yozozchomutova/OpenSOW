@@ -3,6 +3,21 @@
 # OpenSOW
 An open source game based on State Of War : Warmonger. Retro-styled RTS game. Fast paced tactical game with huge explosions and massive combats. 
 
+Project also brings some bug fixes, better control over units, QOL & graphic improvements compability on newer hardware/OS, while keeping core gameplay same. And full modding capability of course... 
+
+[![discord](https://img.shields.io/discord/935213241066459196?label=discord)]([https://discord.gg/e4VEdMC2Jw](https://discord.gg/HTX7vdnCbA)) 
+[![release](https://img.shields.io/github/v/release/yozozchomutova/OpenSOW)](https://github.com/yozozchomutova/OpenSOW/releases)
+[![Github All Releases](https://img.shields.io/github/downloads/yozozchomutova/OpenSOW/total.svg)]()
+
+1. [Install](#install)
+2. [Additional features](#additional-features)
+3. [Project progress](#project-progress)
+4. [Level ruleset](#hardcoded-rulesets-by-level)
+5. [Building code](#building-code)
+   - [Contributing](#contributing)
+   - [Pull requests](#pull-requests)
+   - [Modding API](#modding-api)
+   
 # Install
 Download <a href="https://github.com/yozozchomutova/OpenSOW/releases">latest release here</a>. And drop .exe + /OpenSOWData/ folder into your main game folder. You need to have bought own copy of the game, CD or you can get it here:
 https://store.steampowered.com/app/748040/State_of_War_Warmonger_%E8%93%9D%E8%89%B2%E8%AD%A6%E6%88%92_Classic_2000/
@@ -15,57 +30,52 @@ Supported versions:
 - 1.6 (Steam)
 
 # Additional features
-Compability:
+*Some of these features will migrate into standalone mods once modding API/support goes online and will be removed from clean release build.*
+Features compared to original game:
+### Compability:
 - Fully DirectX11 supported (Windows 10/11, Linux/MacOS possible with translation layers)
 - Modern libraries for input, sound, JPEG parsing, MPG handling,...
 
-Better controls:
-- Advancer automatic repeated repairs
-- Advancer continues upgrading once upgrading level finished (and if available).
-- Queue units commands while holding SHIFT
-- Option to shut annoying "Advancer disengaged"
+### QOL:
+- Advancer: repeated repairs, auto-upgrade
+- Queue units order multiple commands while holding SHIFT
 - Option to change bindings in settings.
-- New shortcut: SHIFT + E-U selects airforce.
-- New shortcut: 1-5 Select unit group. Hold CTRL + 1-5 to store selected units into group
-- New shortcut: CTRL + W select same unit types visible on screen.
+- New shortcuts: Quick send airforce, unit groups, 
 
-Enemy AI:
+### Enemy AI:
 - Enemy AI uses meteor storm and carryall airforces.
 
-Graphics:
-- Meteorites off-screen spawn and faster fall
-- Unit destinations - you see tile spot they're moving towards / targeted unit / upgrading/repairing unit for advancer.
-
-# Known bugs
-- CPU rendering, will be fixed after code rewrite.
-- Satellite protection label.
-- Turrets explode more than they should.
+### Graphics:
+- Better looking meteors
 
 # Project progress
 Quick summary: Core gameplay mechanics are fully working, there are just UI differences and artifacts that need to be solved.
 
 | Feature | Progress | Notes |
 | - | - | - |
-| Loading screen | 100% | |
+| Loading screen | ✅ | |
 | Main Menu | 90% | Differences with 1.3V and 1.6v data |
 | Settings | 90% | Temporary custom UI |
-| Tutorial | 15% | Might skip |
+| Tutorial | ❌ | Might be replaced with "Level Editor" |
 | Briefing | 90% | Temporary custom UI, slight glitches |
 | Load level | 95% | Sometimes gives false error -> Press ESC to ignore it and load level. |
 | Save+Load game | 95% | Slight UI differences |
-| Network game | 15% | |
-| Game UI | 100% | Slight UI glitches can occur |
-| Enemy AI | 100% | |
-| Units moving/shooting | 99% | |
-| Airforce mechanics | 100% | |
-| Buildings | 100% | |
-| Win/Lose mechanics | 100% | |
-| Win/Lose screen+stats | 100% | |
-| Intro/Outro videos | 5% | Might skip |
+| Network game | ❌ | |
+| Game UI | ✅ | |
+| Enemy AI | ✅ | |
+| Units moving/shooting | ✅ | |
+| Airforce mechanics | ✅ | |
+| Buildings | ✅ | |
+| Win/Lose mechanics | ✅ | |
+| Intro/Outro videos | ❌ | |
 | Level videos | 90% | Wrong sizing/position |
 | Multi-language support | 20% | Only czech (CD) and English (Steam) |
+| Online repository for levels | ❌ | |
+| Online repository for mods | ❌ | |
+| Internal level editor | ❌ | |
+| .edt v2 | ❌ | |
 
-# Special ruleset by level (hardcoded)
+# Hardcoded rulesets by level
 | Level | Rulesets |
 | - | - |
 | M01 | -Every carryall always drops cargo set 0 (4 units of type 7 and 2 of type 10), ignoring the usual rotation. See Aircraft.cpp:450. <br>-Scripted bonus, once: when your medium factory (type 0x66) has both production lines fully upgraded, you get 8 fighters and 3 carryalls. |
@@ -78,10 +88,6 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 
 <i>All of this is in MissionLogic.cpp unless a different file is linked. The convoy order blocks are in Unit.cpp:1882 and PlayerInput.cpp:284, and the units-only AI targeting is in ComputerPlayer.cpp:589.</i>
 
-# Modding
-Will be supported soon.<br>
-Assets like Textures/Sounds/Levels can be already changed.
-
 # Building code
 Code gets released after refactor and cleaning the most of messy code.
 Requirements:
@@ -89,8 +95,23 @@ Requirements:
 - Windows SDK 10.0
 - Visual studio installer -> Desktop development with C++, Game development with C++ (DirectX 11)
 
-# Contributions
-Contributions welcomed, Pull requests opened...
+## Contributing
+Contributions welcomed. Keep in mind that project focuses on minor improvements. If you have new unit/tower/building/anything gameplay related idea, you might want to check [Modding section](#modding-api) instead. Also ask/DM me on discord if you want to contribute, maybe someone is already working on the same thing.
 
-# Discord
-Invite link: https://discord.gg/HTX7vdnCbA
+## Pull requests
+Read [Contributing](#contributing)
+
+## Modding API
+Will be supported soon.<br>
+Assets like Textures/Sounds/Levels can be already changed.
+
+API is library with set of functions, allowing you to modify game logic.
+| Feature | Progress |
+| - | - |
+| Mod management | 0% |
+| Lifecycle functions | 0% |
+| Unit functions | 0% |
+| Buildings functions | 0% |
+| Airforces functions | 0% |
+| Enemy AI functions | 0% |
+| Adding customs Shortcuts | 0% |

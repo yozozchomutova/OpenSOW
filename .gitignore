@@ -47,8 +47,8 @@ Briefing*
 Building*
 ComputerPlayer*
 CoreInit*
-GameFrame*
 GpuPresent*
+Renderer*
 InfoBoxText*
 InGameMenu*
 InGameUI*
@@ -56,7 +56,6 @@ Intro.*
 JpegLoad*
 KeyBin*
 KeyCo*
-Launch*
 LevelMa*
 Load*
 MainM*

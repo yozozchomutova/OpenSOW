@@ -110,6 +110,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -142,7 +143,7 @@
     <ClCompile Include="Game\ComputerPlayer.cpp" />
     <ClCompile Include="Game\CoreInit.cpp" />
     <ClCompile Include="Game\GameFrame.cpp" />
-    <ClCompile Include="Game\GpuPresent.cpp" />
+    <ClCompile Include="Game\Renderer.cpp" />
     <ClCompile Include="Game\InGameMenu.cpp" />
     <ClCompile Include="Game\InGameUI.cpp" />
     <ClCompile Include="Game\Intro.cpp" />
@@ -184,7 +185,7 @@
     <ClInclude Include="Game\ComputerPlayer.h" />
     <ClInclude Include="Game\CoreInit.h" />
     <ClInclude Include="Game\GameFrame.h" />
-    <ClInclude Include="Game\GpuPresent.h" />
+    <ClInclude Include="Game\Renderer.h" />
     <ClInclude Include="Game\InfoBoxText.h" />
     <ClInclude Include="Game\InGameMenu.h" />
     <ClInclude Include="Game\InGameUI.h" />

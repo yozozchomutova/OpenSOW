@@ -56,11 +56,11 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 | Loading screen | ✅ | |
 | Main Menu | 90% | Differences with 1.3V and 1.6v data |
 | Settings | 90% | Temporary custom UI |
-| Tutorial | ❌ | Might be replaced with "Level Editor" |
+| Tutorial | ❌ | Replaced with "Level Editor" |
 | Briefing | 90% | Temporary custom UI, slight glitches |
-| Load level | 95% | Sometimes gives false error -> Press ESC to ignore it and load level. |
+| Load level | ✅ | |
 | Save+Load game | 95% | Slight UI differences |
-| Network game | ❌ | |
+| Network game | 80% | Mostly works, random sync issues occurs sometimes |
 | Game UI | ✅ | |
 | Enemy AI | ✅ | |
 | Units moving/shooting | ✅ | |
@@ -72,8 +72,8 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 | Multi-language support | 20% | Only czech (CD) and English (Steam) |
 | Online repository for levels | ❌ | |
 | Online repository for mods | ❌ | |
-| Internal level editor | ❌ | |
-| .edt v2 | ❌ | |
+| Internal level editor | 90% | Works, some polishing would be great |
+| .edt v2 | 95% | Works for singleplayer, multiplayer and holds all required level data (except videos) |
 
 # Hardcoded rulesets by level
 | Level | Rulesets |
@@ -108,7 +108,7 @@ Assets like Textures/Sounds/Levels can be already changed.
 API is library with set of functions, allowing you to modify game logic.
 | Feature | Progress |
 | - | - |
-| Mod management | 0% |
+| Mod management | 50% |
 | Lifecycle functions | 0% |
 | Unit functions | 0% |
 | Buildings functions | 0% |

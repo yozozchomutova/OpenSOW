@@ -143,7 +143,7 @@ bool LevelEditor_ImportMap(const char* path, std::string& error)
 {
     std::vector<uint8_t> bytes;
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") != 0 || !f) { error = "Cannot open the file"; return false; }
+    if (!(f = SowFopen(path, "rb"))) { error = "Cannot open the file"; return false; }
     fseek(f, 0, SEEK_END);
     const long size = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -277,8 +277,8 @@ static void DrawMapView(CLevelEditorWindow* win)
     // status line
     char line[160];
     int tx = 0, ty = 0, n = 0;
-    if (s_view.MouseTile(tx, ty)) n = sprintf_s(line, "Tile %d, %d    ", tx, ty);
-    sprintf_s(line + n, sizeof line - n, "Zoom %d%%    Wheel: zoom   Arrows / Space+drag: pan",
+    if (s_view.MouseTile(tx, ty)) n = snprintf(line, sizeof line, "Tile %d, %d    ", tx, ty);
+    snprintf(line + n, sizeof line - n, "Zoom %d%%    Wheel: zoom   Arrows / Space+drag: pan",
               (int)(s_view.zoom * 100 + 0.5f));
     const RECT status = { a.left, a.bottom - 24, a.right, a.bottom };
     Gfx::Fill(status, Gfx::Rgba(0x11, 0x11, 0x11, 200));
@@ -320,7 +320,7 @@ void LevelEditor_StateHandler()
     // panels on top of the map
     TextUi_Box(bar, Panel, Edge);
     char title[300];
-    sprintf_s(title, "LEVEL EDITOR  -  %s", g_editorLevel.name.c_str());
+    snprintf(title, sizeof title, "LEVEL EDITOR  -  %s", g_editorLevel.name.c_str());
     Gfx::Text(title, RECT{ Pad * 2, 0, g_screenW / 3, kBarH }, Font + 3, Accent, DT_LEFT | DT_END_ELLIPSIS);
     const int bw = 150, bh = kBarH - 12;
     const RECT backBtn   = TextUi_Rect(g_screenW - Pad - bw, 6, bw, bh);

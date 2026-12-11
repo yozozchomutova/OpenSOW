@@ -7,6 +7,12 @@
     <Filter Include="Vulkan">
       <UniqueIdentifier>{3b8e1f5c-7a2d-4c9e-9f41-6d0a2e7b51c3}</UniqueIdentifier>
     </Filter>
+    <Filter Include="ThirdParty">
+      <UniqueIdentifier>{a110399f-19c2-4363-ade4-22d8a9043f16}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Shaders">
+      <UniqueIdentifier>{8d2c4a71-5e3f-4b6a-a1d9-2f7c0e9b4d58}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Source Files">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
@@ -108,6 +114,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\CoreInit.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\Datasets.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\GameFrame.cpp">
@@ -239,6 +248,12 @@
     <ClCompile Include="Game\WinLose.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\Font.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ThirdParty\ThirdParty.c">
+      <Filter>ThirdParty</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Game\Aircraft.h">
@@ -257,6 +272,9 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\CoreInit.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\Datasets.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\GameFrame.h">
@@ -397,6 +415,21 @@
     <ClInclude Include="Game\WinLose.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="Game\Font.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ThirdParty\stb\stb_image.h">
+      <Filter>ThirdParty</Filter>
+    </ClInclude>
+    <ClInclude Include="ThirdParty\stb\stb_image_write.h">
+      <Filter>ThirdParty</Filter>
+    </ClInclude>
+    <ClInclude Include="ThirdParty\stb\stb_truetype.h">
+      <Filter>ThirdParty</Filter>
+    </ClInclude>
+    <ClInclude Include="ThirdParty\pl_mpeg\pl_mpeg.h">
+      <Filter>ThirdParty</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="Game\BriefingTexts.inc">
@@ -404,6 +437,24 @@
     </None>
     <None Include="Game\SpriteSets.inc">
       <Filter>Source Files</Filter>
+    </None>
+    <None Include="Game\RendererShaders.inc">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\LauncherBcg.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\ArialTtf.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Shaders\sprite.vert">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\sprite.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\compile_shaders.py">
+      <Filter>Shaders</Filter>
     </None>
   </ItemGroup>
   <ItemGroup>

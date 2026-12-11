@@ -40,42 +40,6 @@ ipch/
 /Decompiled/
 CLAUDE.md
 
-# Temporary
-Aircraft.*
-AssetBuilder.*
-Building*
-ComputerPlayer*
-CoreInit*
-GpuPresent*
-InfoBoxText*
-InGameMenu*
-InGameUI*
-Intro.*
-JpegLoad*
-KeyBin*
-KeyCo*
-LevelMa*
-Load*
-MainM*
-Missi*
-OpenDa*
-PlayerInp*
-Projectile*
-RawInp*
-Save*
-Script*
-SgvP*
-Sound*
-SowG*
-Sprite*
-State*
-Stati*
-Surf*
-UiBut*
-Unit*
-WinLose*
-
-SowComm*
 # SDL3 build tree (run SDL3/build_sdl3.ps1)
 SDL3/_work/
 

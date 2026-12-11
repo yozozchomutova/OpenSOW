@@ -4,6 +4,7 @@
 #include "Timer.h"
 #include "GameFrame.h"
 #include "LauncherDlg.h"
+#include "Datasets.h"
 #include <cstdarg>
 #include <SDL3/SDL_main.h>                          // SDL provides WinMain / main and calls main() below
 
@@ -24,7 +25,7 @@ int main(int argc, char* argv[])
 
 static FILE* s_log;
 
-// Debugger + OpenSOWData\OpenSOW_Log.txt (kept open: reopening per line hitches)
+// Debugger + OpenSOWData\clientLog.txt (kept open: reopening per line hitches)
 void SowLog(const char* fmt, ...)
 {
     char buf[1024];
@@ -33,8 +34,8 @@ void SowLog(const char* fmt, ...)
     _vsnprintf(buf, sizeof buf - 1, fmt, ap);
     buf[sizeof buf - 1] = 0;
     va_end(ap);
-    OutputDebugStringA(buf);
-    OutputDebugStringA("\n");
+    SowDebugOutput(buf);
+    SowDebugOutput("\n");
     if (s_log) {
         fprintf(s_log, "[%8lu] %s\n", (unsigned long)SDL_GetTicks(), buf);
         fflush(s_log);
@@ -86,7 +87,7 @@ bool FileExists(const std::string& p)
 bool ReadFileBytes(const std::string& path, std::vector<BYTE>& out)
 {
     out.clear();
-    FILE* f = fopen(path.c_str(), "rb");
+    FILE* f = SowFopen(path, "rb");
     if (!f) return false;
     BYTE buf[4096];
     size_t n;
@@ -97,7 +98,7 @@ bool ReadFileBytes(const std::string& path, std::vector<BYTE>& out)
 
 bool WriteFileBytes(const std::string& path, const void* data, size_t n)
 {
-    FILE* f = fopen(path.c_str(), "wb");
+    FILE* f = SowFopen(path, "wb");
     if (!f) return false;
     const bool ok = fwrite(data, 1, n, f) == n;
     return fclose(f) == 0 && ok;
@@ -129,8 +130,8 @@ static bool CheckOpenData(const std::string& dir, std::string& out)
 {
     std::string c = FullPath(dir);
     if (c.empty()) return false;
-    if (FileExists(c + "\\OpenSOWData\\" SOW_DATA_MARKER)) { out = c + "\\OpenSOWData"; return true; }
-    if (!_stricmp((c.substr((int)c.find_last_of("\\/") + 1)).c_str(), "OpenSOWData") && FileExists(c + "\\" SOW_DATA_MARKER)) {
+    if (FileExists(c + "/OpenSOWData/" SOW_DATA_MARKER)) { out = c + "/OpenSOWData"; return true; }
+    if (!_stricmp((c.substr((int)c.find_last_of("\\/") + 1)).c_str(), "OpenSOWData") && FileExists(c + "/" SOW_DATA_MARKER)) {
         out = c;
         return true;
     }
@@ -141,7 +142,7 @@ static bool CheckOpenData(const std::string& dir, std::string& out)
 static bool CheckOriginalData(const std::string& dir, std::string& out)
 {
     std::string c = FullPath(dir);
-    if (c.empty() || !FileExists(c + "\\Data\\generic.file")) return false;
+    if (c.empty() || !FileExists(c + "/Data/generic.file")) return false;
     out = c;
     return true;
 }
@@ -165,9 +166,9 @@ bool COpenSOWApp::LocateGameFolder()
     if (!m_bAssetsReady) {
         std::string orig;                            // not built yet: next to the original data
         if (!Search(CheckOriginalData, orig)) return false;
-        found = orig + "\\OpenSOWData";
+        found = orig + "/OpenSOWData";
     }
-    g_strCDRoot = found + "\\";
+    g_strCDRoot = found + "/";
     if (m_bAssetsReady) SowSetCurrentDir(found);
     return true;
 }
@@ -176,6 +177,7 @@ bool COpenSOWApp::RecheckAssets()
 {
     m_bAssetsReady = FileExists(g_strCDRoot + SOW_DATA_MARKER);
     if (m_bAssetsReady) SowSetCurrentDir(g_strCDRoot);
+    Datasets_Load();
     return m_bAssetsReady;
 }
 
@@ -183,10 +185,10 @@ bool COpenSOWApp::RecheckAssets()
 std::string SowOriginalDataRoot()
 {
     std::string orig;
-    if (Search(CheckOriginalData, orig)) return orig + "\\";
+    if (Search(CheckOriginalData, orig)) return orig + "/";
     std::string parent = g_strCDRoot.substr(0, (int)g_strCDRoot.size() - 1);
     parent = parent.substr(0, (int)parent.find_last_of("\\/") + 1);
-    if (!parent.empty() && CheckOriginalData(parent, orig)) return orig + "\\";
+    if (!parent.empty() && CheckOriginalData(parent, orig)) return orig + "/";
     return std::string();
 }
 
@@ -194,11 +196,11 @@ static std::string UserDir(const char* sub)
 {
     std::string d = g_strCDRoot + sub;
     if (SowIsDir(g_strCDRoot)) SowMakeDirs(d);
-    return d + "\\";
+    return d + "/";
 }
-std::string SowConfigDir()   { return UserDir("Config"); }
-std::string SowSaveGameDir() { return UserDir("SaveGame"); }
-std::string SowIniPath()     { return SowConfigDir() + "SOWApp.ini"; }
+std::string SowSaveGameDir()      { return UserDir("SaveGame"); }
+std::string SowIniPath()          { return g_strCDRoot + "playerSettings.cfg"; }
+std::string SowCampaignSavePath() { return g_strCDRoot + "campaignSave.cfg"; }
 
 // ---------------------------------------------------------------------------
 // Startup and main loop
@@ -216,12 +218,13 @@ void COpenSOWApp::ParseOptions()
 
 BOOL COpenSOWApp::InitInstance()
 {
-    if (!LocateGameFolder()) g_strCDRoot = SowExeDir() + "\\OpenSOWData\\";
+    if (!LocateGameFolder()) g_strCDRoot = SowExeDir() + "/OpenSOWData/";
     SowMakeDirs(g_strCDRoot);
-    s_log = fopen(SowNativePath(g_strCDRoot + "OpenSOW_Log.txt").c_str(), "w");
+    s_log = SowFopen(g_strCDRoot + "clientLog.txt", "w");
     const int sdlVer = SDL_GetVersion();
     SowLog("SDL %d.%d.%d", SDL_VERSIONNUM_MAJOR(sdlVer), SDL_VERSIONNUM_MINOR(sdlVer), SDL_VERSIONNUM_MICRO(sdlVer));
     ParseOptions();
+    Datasets_Load();
 
     SDL_SetAppMetadata("OpenSOW", SOW_PROJECT_VERSION, "com.opensow.game");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "128");          // sow.ico

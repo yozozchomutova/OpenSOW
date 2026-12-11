@@ -11,9 +11,6 @@ public:
     CGameFrame();
 
     SDL_Window* m_window = NULL;
-#ifdef _WIN32
-    HWND m_hWnd = NULL;                               // native window for D3D11 / GDI
-#endif
 
     bool Init();
     bool Tick();
@@ -35,7 +32,7 @@ private:
     int  m_frames = 0;                                // for -frames
 };
 
-// Display + game settings, SOWApp.ini [Display] / [Game]
+// Display + game settings, playerSettings.cfg [Display] / [Game]
 enum { DM_WINDOWED = 0, DM_BORDERLESS = 1, DM_FULLSCREEN = 2, DM_COUNT = 3 };
 enum { UI_LAYOUT_ENGLISH = 0, UI_LAYOUT_CZECH = 1 };
 enum { ADVANCER_IDLE_MIN = 10, ADVANCER_IDLE_OFF = 30 };

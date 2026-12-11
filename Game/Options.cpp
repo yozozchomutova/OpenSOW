@@ -2,8 +2,8 @@
 // NOT original: the sprite buttons (options.tsp) are replaced by a list of
 // placeholder text rows (TextUi.h); the settings themselves and the OK (save) /
 // Cancel or ESC (reload) behaviour are the original ones, plus the display
-// resolution / mode rows (SOWApp.ini). A second, scrollable column edits the
-// key bindings of the in-game actions (KeyBindings.h, SOWApp.ini [Keys]).
+// resolution / mode rows (playerSettings.cfg). A second, scrollable column edits the
+// key bindings of the in-game actions (KeyBindings.h, playerSettings.cfg [Keys]).
 #include "Options.h"
 #include "SowGlobals.h"
 #include "CoreInit.h"
@@ -152,7 +152,7 @@ static void RowValue(int r, char* buf)
 static void ChangeRow(int r, int dir)
 {
     SowSettings& s = Cfg();
-    switch (r) {                                        // jump tables 0x00442898 / 0x004428B8
+    switch (r) {                                        // jump tables
     case R_RADAR:       s.radar  = !s.radar;  break;
     case R_SHAKES:      s.shakes = (BYTE)max(0, min(10, s.shakes + dir)); break;
     case R_CLOUDS:      s.clouds = max(0, min(4, s.clouds + dir)); break;
@@ -268,7 +268,7 @@ bool COptions::Init()
 {
     if (!g_pOptionsPic) {
         int w, h;
-        g_pOptionsPic = LoadSrfToSurface("data\\pictures\\Options.srf", &w, &h);
+        g_pOptionsPic = LoadSrfToSurface("data/pictures/Options.srf", &w, &h);
         if (!g_pOptionsPic) { RequestQuit(); return false; }
     }
     m_hover = m_prevHover = -1;
@@ -285,7 +285,7 @@ static void LeaveOptions()
     if (GetGameState() == 19) SetGameState(28);
     if (GetGameState() == 14) {
         SetGameState(7);
-        // original: if (0x004273D0(profile)) 0x00425050(0) – resumes the paused game
+        // original: if  – resumes the paused game
     }
 }
 

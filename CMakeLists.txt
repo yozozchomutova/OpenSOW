@@ -1,4 +1,4 @@
-# OpenSOW - CMake build (Windows now; Linux / macOS prepared, see below).
+# OpenSOW - CMake build (Windows, Linux, macOS).
 # Visual Studio users can keep using OpenSOW.sln; this file is for other IDEs and platforms.
 #
 #   cmake -S . -B build
@@ -7,9 +7,10 @@
 # SDL3 is linked statically. By default it is built from source (downloaded once, or the copy
 # SDL3/build_sdl3.ps1 left in SDL3/_work). -DOPENSOW_SYSTEM_SDL=ON uses an installed SDL3 instead.
 #
-# Linux / macOS: OpenSOWServer builds today. The game still has Windows-only parts
-# (D3D11 renderer + GDI text, WIC images, Media Foundation video, Win32 launcher),
-# listed in OPENSOW_WINDOWS_ONLY below; they need portable replacements first.
+# Everything else is compiled into the executable: ENet, volk, stb_image / stb_image_write /
+# stb_truetype and pl_mpeg (ThirdParty/). Runtime needs only the Vulkan loader of the GPU
+# driver (MoltenVK on macOS; without it the game falls back to the SDL window surface)
+# and a TrueType font (system fonts, or OpenSOWData/Fonts).
 cmake_minimum_required(VERSION 3.16)
 project(OpenSOW LANGUAGES C CXX)
 
@@ -80,9 +81,6 @@ endif()
 add_library(volk STATIC Vulkan/volk/volk.c)
 target_include_directories(volk PUBLIC Vulkan/include Vulkan/volk)
 target_compile_definitions(volk PUBLIC VK_NO_PROTOTYPES)
-if(WIN32)
-    target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
-endif()
 target_link_libraries(volk PUBLIC ${CMAKE_DL_LIBS})
 
 # ---------------------------------------------------------------------------
@@ -90,30 +88,21 @@ target_link_libraries(volk PUBLIC ${CMAKE_DL_LIBS})
 # ---------------------------------------------------------------------------
 file(GLOB OPENSOW_SOURCES CONFIGURE_DEPENDS Game/*.cpp Game/*.h)
 
-# Still tied to Windows APIs (to be replaced for Linux / macOS)
-set(OPENSOW_WINDOWS_ONLY
-    Game/Renderer.cpp       # Direct3D 11 + GDI text
-    Game/SgvPlayer.cpp      # Media Foundation video
-    Game/JpegLoader.cpp     # WIC
-    Game/OpenData.cpp       # WIC (PNG sprites)
-    Game/AssetBuilder.cpp   # WIC
-    Game/LauncherDlg.cpp    # Win32 dialog + GDI
-)
+# Single-header libraries (stb, pl_mpeg)
+add_library(thirdparty STATIC ThirdParty/ThirdParty.c)
+target_include_directories(thirdparty PUBLIC ThirdParty)
+if(NOT WIN32)
+    target_link_libraries(thirdparty PUBLIC m)
+endif()
 
-add_executable(OpenSOW WIN32 ${OPENSOW_SOURCES})
+add_executable(OpenSOW WIN32 MACOSX_BUNDLE ${OPENSOW_SOURCES})
 target_include_directories(OpenSOW PRIVATE Game)
-target_link_libraries(OpenSOW PRIVATE enet SDL3::SDL3-static volk)
+target_link_libraries(OpenSOW PRIVATE enet SDL3::SDL3-static volk thirdparty)
 
 if(WIN32)
     target_sources(OpenSOW PRIVATE OpenSOW.rc)
     target_compile_definitions(OpenSOW PRIVATE _WINDOWS _MBCS)
-    target_link_libraries(OpenSOW PRIVATE d3d11 dxgi d3dcompiler windowscodecs msimg32
-                                          mfplat mfreadwrite mfuuid)
     if(MSVC)
         target_compile_options(OpenSOW PRIVATE /MP /sdl)
     endif()
-else()
-    string(REPLACE ";" "\n  " _list "${OPENSOW_WINDOWS_ONLY}")
-    message(WARNING "OpenSOW game: these sources still use Windows APIs and will not compile here yet:\n  ${_list}\n"
-                    "Configure with -DOPENSOW_BUILD_GAME=OFF to build only the server.")
 endif()

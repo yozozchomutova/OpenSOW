@@ -1,5 +1,5 @@
-// BriefingTexts.inc - the 22 land texts of 0x00438690 (Czech, Windows-1250 bytes).
-// Generated from Game.exe (jump table 0x00438CD0). Order: title, coords, text, goal.
+// BriefingTexts.inc - the 22 land texts of (Czech, Windows-1250 bytes).
+// Generated from Game.exe. Order: title, coords, text, goal.
 // Index = land number - 1. The OBLAST number is the mission number, not the land.
 {   // land 1  (Souřadnice: X8A   Území: Kanada)
     "OBLAST : 01   OBT\xCD\x8ENOST : 1 z 10",

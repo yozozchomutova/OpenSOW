@@ -113,6 +113,11 @@ static const Uint16 kCp1250[128] = {
     0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7, 0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
 };
 
+unsigned Input_AnsiToUnicode(BYTE c)
+{
+    return c < 0x80 ? c : (kCp1250[c - 0x80] ? kCp1250[c - 0x80] : '?');
+}
+
 std::string Input_TextToAnsi(const char* utf8)
 {
     std::string out;

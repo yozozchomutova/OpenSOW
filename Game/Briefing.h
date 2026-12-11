@@ -1,18 +1,18 @@
 // Briefing.h – the campaign screens: world map ("lands") and mission briefing.
 //
-// Game states 25/26/27 all drive the same object g_Briefing (0x0071D1D0):
-//   25  0x0042A2D0  New campaign (main menu "NOVÁ HRA"): mA.sgv intro video, white flash,
+// Game states 25/26/27 all drive the same object g_Briefing
+//   25 New campaign (main menu "NOVÁ HRA"): mA.sgv intro video, white flash
 //                   world map, pick a land, briefing, start the mission (state 11)
-//   26  0x0042A360  Briefing opened from the game (F2): text shown at once, any key/click
+//   26 Briefing opened from the game (F2): text shown at once, any key/click
 //                   returns to the game (state 7)
-//   27  0x0042A3F0  Briefing of the current land (g_curLand) before the next mission
+//   27 Briefing of the current land (g_curLand) before the next mission
 // Campaign progress (which lands are open/finished) is CPlayerConfig, saved in
-// savegame\player.cfg.
+// campaignSave.cfg.
 #pragma once
 #include "SowCommon.h"
 
 // ---------------------------------------------------------------------------
-//  CPlayerConfig – 0x0072C750, CObject (vtable 0x0048E28C, Serialize 0x0044B170)
+//  CPlayerConfig –, CObject (Serialize)
 // ---------------------------------------------------------------------------
 enum LandStatus : BYTE
 {
@@ -25,8 +25,8 @@ class CPlayerConfig
 {
 public:
     enum { MAX_LANDS = 50 };                // only 1..22 are used
-    enum { FILE_SIZE = 317 };               // player.cfg bytes
-    void Load();                            // savegame\player.cfg (defaults on error)
+    enum { FILE_SIZE = 317 };               // campaignSave.cfg bytes
+    void Load();                            // campaignSave.cfg (defaults on error)
     void Save();
     void SetDefaults();                     // lands 1, 2 and 9 available
     bool Serialize(BYTE* buf, bool storing); // FILE_SIZE bytes (CArchive in the original)
@@ -36,11 +36,11 @@ public:
 };
 
 extern CPlayerConfig g_PlayerCfg;
-extern int  g_curLand;                      // 0x0070D760  land of the mission being played (0x00424DE0 / 0x00424DF0)
+extern int  g_curLand;                      // land of the mission being played
 extern std::string g_customLevelPath;      // custom .sowlvl picked on the map screen (empty = campaign)
 
 // ---------------------------------------------------------------------------
-//  CBriefing – 0x0071D1D0
+//  CBriefing
 // ---------------------------------------------------------------------------
 class CBriefing
 {
@@ -56,8 +56,8 @@ public:
     void MapLayer();                        // NOT original: land sprites in the stretched 640x480 map layer
     void BriefingLayer();                   // NOT original: land point + marker zoom in the map layer
     void TypeSound(int kind);               // "typewriter" click every 4 ticks
-    void Release();                         // tail of Tick (0x00438FE2)
-    bool DrawTypedLine(const std::string& text, int start, int end, int x, int y);   // inlined in 0x00439750
+    void Release();                         // tail of Tick
+    bool DrawTypedLine(const std::string& text, int start, int end, int x, int y);
 
     DWORD   m_vtbl;                         // +0x000 (not seen)
     int     m_phase;                        // +0x004  Phase

@@ -4,16 +4,15 @@
 #include "SowCommon.h"
 #include "Renderer.h"
 #include "SowGlobals.h"
+#include "Font.h"
 
-// Cached GDI font of the given pixel height
-inline HFONT TextUi_Font(int height, bool bold = true)
+// Cached font of the given pixel height
+inline SowFont* TextUi_Font(int height, bool bold = true)
 {
-    static HFONT s_fonts[2][128];
+    static SowFont* s_fonts[2][128];
     height = max(1, min(127, height));
-    HFONT& f = s_fonts[bold ? 1 : 0][height];
-    if (!f)
-        f = CreateFontA(height, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL, 0, 0, 0, EASTEUROPE_CHARSET,
-                        0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+    SowFont*& f = s_fonts[bold ? 1 : 0][height];
+    if (!f) f = Font_Create(height, bold, "Arial");
     return f;
 }
 

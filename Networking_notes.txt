@@ -1,0 +1,80 @@
+# Networking in Game.exe
+
+## Engine / library: DirectPlay 4 (IDirectPlay4A), 2 players
+
+- Created with `CoCreateInstance(CLSID_DirectPlay, IID_IDirectPlay4A)` at **0x00444E00**
+  (error "Cannot create IDirectPlay4A interface"). That's why no DPLAY DLL shows in the
+  import table: it comes in through ole32 (CoInitialize "Cannot initialize COM library" 0x0041A722).
+- Interface pointer: **0x0071CF88**. Error-code-to-text table (all DPERR_* strings): ~0x00416E00..0x00417300,
+  reporter 0x00416F40.
+- Service provider is picked from DirectPlay's own list (EnumConnections), so TCP/IP, IPX,
+  modem and serial all work through Windows' providers. No own socket code.
+- Strictly 2 players: host = "Player1" / local player 0 (blue), joiner = "Player2" / local
+  player 1 (green). Session name "State of War session". 0x0071CF28 = local player.
+
+### Wrapper methods (vtable offsets are IDirectPlay4A)
+
+| Address | What | DirectPlay call |
+|---|---|---|
+| 0x00444E00 | create interface | CoCreateInstance |
+| 0x00444420 | enumerate service providers -> list 0x0072D4FC (count 0x0072D500) | EnumConnections (+0x8C) |
+| 0x004446A0 / 0x00444670 | provider count / name | - |
+| 0x004443C0 | pick provider (index) | InitializeConnection (+0x98) |
+| 0x004446B0 | enumerate sessions -> list 0x0072D4E4 (count 0x0072D4E8) | EnumSessions (+0x34) |
+| 0x004449A0 / 0x00444960 | session count / name | - |
+| 0x004449B0 | host: session named "State of War session", user name from GetUserNameA, local player 0 | Open(create) (+0x60) |
+| 0x00444AB0 | join session (index), local player 1 | Open(join) (+0x60) |
+| 0x00444BC0 | create the net player ("Can't create the net-player"), DPID -> 0x0069ADF4 | CreatePlayer (+0x18) |
+| 0x00444C70 | enumerate players -> 0x0072D4D0 | EnumPlayers (+0x30) |
+| 0x00444FC0 | outgoing queue check (flow control) | GetMessageQueue (+0xC8) |
+| 0x00447280 | send message to all (bit buffer +0x0C, bit count +0x4E2C, bytes = bits/8+1); debug dump 'd:\aaa\packet%4d.pck' | Send (+0x68) |
+| 0x004473B0 | receive + dispatch (0x00446A60 / 0x00446D00) | Receive (+0x64) |
+| 0x00444EE0 | shut down (9 callers: exits, errors) | Close (+0x10), Release |
+
+Message buffer: bit-packed, WriteBits **0x00446E30**, read side 0x00446BD0 / 0x00446B30 / 0x00446AC0 /
+0x004469E0 / 0x00446990.
+
+## Game sync model: command relay
+
+- In a network game (0x0071CF20 == 1) player actions are NOT applied locally; they go into
+  CArrays and are sent: unit move 0x00709600/0x0070961C, aircraft launch 0x00709588,
+  sentry build 0x00709648, repair/upgrade/capture 0x007095B8/0x007095A0/0x007095D0 (more queues at
+  0x00709574..0x00709650).
+- 0x00425100 (end of the state-7 tick) packs all queues + the game clock (0x0065F448/0x0065F44C)
+  with WriteBits (47 calls) and sends one message per tick; the receive side executes the
+  orders on both machines. Random numbers come from the shared table 0x00729F00
+  (0x00430FD0), which is what makes both simulations stay equal - i.e. deterministic
+  lockstep-style. (Whether it waits for the other side's tick was not verified.)
+- Other messages: pause 0x00424FA0, unpause 0x00425050, resume 0x00425BC0, selection sync
+  key X 0x004120B0, chat (0x0042C950 send path), lobby setup 0x00441875.
+- Network win/lose: only the HQs count (0x00424780 network branch); results screen = state
+  30 **0x0042EB20** (texts "Hra ztracena", "Modrý prohrál", "Zelený prohrál", MS Sans Serif,
+  background network.srf).
+
+## Lobby UI (state 21) - for the remake
+
+- Handler 0x0042A0D0, object 0x0071D588. Init **0x0043E4B0**, Tick **0x0043F020**.
+- Init loads: `data\pictures\network.srf` (0x0071CF64), sprites `sprites2\menu\net_arrows`
+  (frame array of up to 100), `net_others` (25), `net_turrets` (25), `options_numbers` (20), `net_join` (20);
+  scans `data\levels\*.net` for the map list.
+- Tick switches on the page `[obj+0x08]`:
+  - **0 = connection page** 0x0043F140 (draw 0x00440100): list of DirectPlay service
+    providers, pick one -> InitializeConnection.
+  - **1 = session page** 0x0043F230 (draw 0x00440320): EnumSessions list, Host or Join.
+  - **2 = game room** 0x0043F3A0 (draw 0x00440530, option rows 0x004410C0 x14): background
+    `network2.srf`, .net map choice, game options (turrets/others use the net_* sprites,
+    numbers = options_numbers), player list (EnumPlayers), join/leave messages
+    "2 Zelený hráč se připojil k sítové hře" / "2 Zelený hráč odešel", setup messages
+    0x00441460 / 0x004418C0, start -> loads the level and goes to state 7; leave -> 0x00444EE0.
+  - anything else -> state 28 (main menu).
+- Current port: `States.cpp NetworkStateHandler` only shows network.srf + "Multiplayer is
+  disabled in this reconstruction."
+
+## Recommendation
+
+DirectPlay is deprecated (gone from modern SDKs, optional Windows feature) - don't port the
+engine. The command-relay design itself is simple and maps well onto any modern transport
+(plain UDP/TCP, ENet, Steam GameNetworkingSockets): keep the order queues + one message per
+tick + shared random table. The UI (3 pages + results screen) can be remade now with stub
+transport hooks; exact button coordinates/layout of the pages were not decoded in this pass
+(0x00440100 / 0x00440320 / 0x00440530 hold them).

@@ -2,8 +2,10 @@
 #include <enet/enet.h>
 #include "Net.h"
 
+#ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "winmm.lib")
+#endif
 
 using namespace NetProto;
 

@@ -16,3 +16,5 @@ SDL_Scancode Input_DikToScancode(int dik);
 unsigned Input_ControlChar(SDL_Scancode sc);
 // UTF-8 text -> Windows-1250 bytes (the game's fonts); unknown characters dropped
 std::string Input_TextToAnsi(const char* utf8);
+// One Windows-1250 byte as Unicode
+unsigned Input_AnsiToUnicode(BYTE c);

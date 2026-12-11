@@ -76,8 +76,8 @@
   <PropertyGroup Label="UserMacros" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>ENet\include;SDL3\include;Vulkan\include;Vulkan\volk;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>VK_NO_PROTOTYPES;VK_USE_PLATFORM_WIN32_KHR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>ENet\include;SDL3\include;Vulkan\include;Vulkan\volk;ThirdParty;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>VK_NO_PROTOTYPES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>SDL3\lib\$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -222,6 +222,7 @@
     <ClCompile Include="Game\Building.cpp" />
     <ClCompile Include="Game\ComputerPlayer.cpp" />
     <ClCompile Include="Game\CoreInit.cpp" />
+    <ClCompile Include="Game\Datasets.cpp" />
     <ClCompile Include="Game\GameFrame.cpp" />
     <ClCompile Include="Game\Renderer.cpp" />
     <ClCompile Include="Game\InGameMenu.cpp" />
@@ -263,6 +264,8 @@
     <ClCompile Include="Game\Unit.cpp" />
     <ClCompile Include="Game\UnitMuzzleData.cpp" />
     <ClCompile Include="Game\WinLose.cpp" />
+    <ClCompile Include="Game\Font.cpp" />
+    <ClCompile Include="ThirdParty\ThirdParty.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Game\Aircraft.h" />
@@ -271,6 +274,7 @@
     <ClInclude Include="Game\Building.h" />
     <ClInclude Include="Game\ComputerPlayer.h" />
     <ClInclude Include="Game\CoreInit.h" />
+    <ClInclude Include="Game\Datasets.h" />
     <ClInclude Include="Game\GameFrame.h" />
     <ClInclude Include="Game\Renderer.h" />
     <ClInclude Include="Game\InfoBoxText.h" />
@@ -317,10 +321,21 @@
     <ClInclude Include="Game\UiButton.h" />
     <ClInclude Include="Game\Unit.h" />
     <ClInclude Include="Game\WinLose.h" />
+    <ClInclude Include="Game\Font.h" />
+    <ClInclude Include="ThirdParty\stb\stb_image.h" />
+    <ClInclude Include="ThirdParty\stb\stb_image_write.h" />
+    <ClInclude Include="ThirdParty\stb\stb_truetype.h" />
+    <ClInclude Include="ThirdParty\pl_mpeg\pl_mpeg.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Game\BriefingTexts.inc" />
+    <None Include="Game\LauncherBcg.inc" />
+    <None Include="Game\ArialTtf.inc" />
     <None Include="Game\SpriteSets.inc" />
+    <None Include="Game\RendererShaders.inc" />
+    <None Include="Game\Shaders\sprite.vert" />
+    <None Include="Game\Shaders\sprite.frag" />
+    <None Include="Game\Shaders\compile_shaders.py" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="OpenSOW.rc" />

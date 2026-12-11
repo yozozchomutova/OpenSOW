@@ -62,7 +62,7 @@ struct Reader
 std::string Format(const char* fmt, int a, int b = 0)
 {
     char buf[256];
-    sprintf_s(buf, fmt, a, b);
+    snprintf(buf, sizeof buf, fmt, a, b);
     return buf;
 }
 
@@ -315,7 +315,7 @@ int SowTypeFromName(const std::string& name)
     for (size_t i = 0; i < sizeof kTypeNames / sizeof kTypeNames[0]; ++i)
         if (name == kTypeNames[i].name) return kTypeNames[i].id;
     int id = 0;
-    if (sscanf_s(name.c_str(), "type_%d", &id) == 1) return id;
+    if (SDL_sscanf(name.c_str(), "type_%d", &id) == 1) return id;
     return -1;
 }
 

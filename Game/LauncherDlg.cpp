@@ -1,323 +1,601 @@
-// LauncherDlg.cpp - start window (616x353), plain Win32 modal dialog drawn with GDI (Windows only for now)
+// LauncherDlg.cpp - start window (616x353): SDL window + SDL renderer, text from Font.h
 #include "LauncherDlg.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
 #include "Sound.h"
 #include "AssetBuilder.h"
 #include "Renderer.h"
+#include "Font.h"
 #include "Ini.h"
-#include <windowsx.h>
-#include <wincodec.h>
-#include <wrl/client.h>
-#pragma comment(lib, "windowscodecs.lib")
-#pragma comment(lib, "msimg32.lib")
-
-using Microsoft::WRL::ComPtr;
-
-#define IDR_LAUNCHER_BG   129
-#define WM_APP_BUILD_DONE (WM_APP + 1)
-#define IDC_GPU           1001
+#include "Datasets.h"
+#include "stb/stb_image.h"
+#include "LauncherBcg.inc"                            // kLauncherBcg: the background JPEG
 
 static const int   kWndW = 616, kWndH = 353;
-static const char* kClick = "data\\sounds\\sfx\\cinky2\\tt-click.wav";
-static const char* kLabels[] = { "LAUNCH", "BUILD ASSETS", "GITHUB", "EXIT" };
+static const int   kGpuItemH = 18;
+static const char* kClick = "data/sounds/sfx/cinky2/tt-click.wav";
+static const char* kLabels[] = { "LAUNCH", "BUILD ASSETS", "MANAGE DS", "GITHUB", "EXIT" };
 static const char* kGithubUrl = "https://github.com/yozozchomutova/OpenSOW/tree/main";
 static const char* kGpuAuto = "Auto (high performance)";
 static const RECT  kGpuRect = { kWndW - 266, kWndH - 28, kWndW - 6, kWndH - 6 };
+enum { DS_BODY, DS_UP, DS_DOWN, DS_TOGGLE, DS_DONE };   // parts of the dataset manager
+static const int   kDsItemH = 46;
+static const RECT  kDsList[2] = { { 8, 34, 304, 316 }, { 312, 34, 608, 316 } };   // enabled, disabled
+static const RECT  kDsDone = { kWndW / 2 - 60, 322, kWndW / 2 + 60, 348 };
+static const int   kDsVisible = (316 - 34) / kDsItemH;
 
-// Embedded RCDATA image (jpg/png/bmp) -> 32-bit top-down DIB section
-static HBITMAP LoadImageResource(int id)
+static bool InRect(const RECT& r, int x, int y) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; }
+
+static SDL_FRect FRect(const RECT& r)
 {
-    HRSRC res = FindResourceA(theApp.m_hInstance, MAKEINTRESOURCEA(id), (LPCSTR)RT_RCDATA);
-    HGLOBAL mem = res ? LoadResource(theApp.m_hInstance, res) : NULL;
-    BYTE* data = mem ? (BYTE*)LockResource(mem) : NULL;
-    const DWORD size = res ? SizeofResource(theApp.m_hInstance, res) : 0;
-    if (!data || !size) return NULL;
+    return SDL_FRect{ (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top) };
+}
 
-    const HRESULT hrCo = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    HBITMAP result = NULL;
-    {
-        ComPtr<IWICImagingFactory> fac;
-        ComPtr<IWICStream> stream;
-        ComPtr<IWICBitmapDecoder> dec;
-        ComPtr<IWICBitmapFrameDecode> frame;
-        ComPtr<IWICFormatConverter> conv;
-        UINT w = 0, h = 0;
-        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fac))) &&
-            SUCCEEDED(fac->CreateStream(&stream)) &&
-            SUCCEEDED(stream->InitializeFromMemory(data, size)) &&
-            SUCCEEDED(fac->CreateDecoderFromStream(stream.Get(), NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
-            SUCCEEDED(dec->GetFrame(0, &frame)) &&
-            SUCCEEDED(fac->CreateFormatConverter(&conv)) &&
-            SUCCEEDED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGR, WICBitmapDitherTypeNone,
-                                       NULL, 0.0, WICBitmapPaletteTypeCustom)) &&
-            SUCCEEDED(conv->GetSize(&w, &h))) {
-            BITMAPINFO bi = {};
-            bi.bmiHeader = { sizeof bi.bmiHeader, (LONG)w, -(LONG)h, 1, 32 };
-            void* bits = NULL;
-            result = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-            if (result && FAILED(conv->CopyPixels(NULL, w * 4, w * h * 4, (BYTE*)bits))) {
-                DeleteObject(result);
-                result = NULL;
-            }
-        }
+static void FillRect(SDL_Renderer* rd, const RECT& r, COLORREF c, BYTE a = 255)
+{
+    SDL_SetRenderDrawColor(rd, GetRValue(c), GetGValue(c), GetBValue(c), a);
+    const SDL_FRect f = FRect(r);
+    SDL_RenderFillRect(rd, &f);
+}
+
+static void FrameRect(SDL_Renderer* rd, const RECT& r, COLORREF c)
+{
+    SDL_SetRenderDrawColor(rd, GetRValue(c), GetGValue(c), GetBValue(c), 255);
+    const SDL_FRect f = FRect(r);
+    SDL_RenderRect(rd, &f);
+}
+
+// <dataset>\Launcher.jpg (mods), else the embedded picture
+static SDL_Texture* LoadBackground(SDL_Renderer* rd)
+{
+    std::vector<BYTE> file;
+    const BYTE* data = kLauncherBcg;
+    int size = (int)sizeof kLauncherBcg;
+    if (ReadFileBytes(Datasets_Resolve("Launcher.jpg"), file) && !file.empty()) { data = file.data(); size = (int)file.size(); }
+    int w = 0, h = 0, n = 0;
+    BYTE* px = stbi_load_from_memory(data, size, &w, &h, &n, 4);
+    if (!px) return NULL;
+    SDL_Texture* t = NULL;
+    if (SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4)) {
+        t = SDL_CreateTextureFromSurface(rd, s);
+        SDL_DestroySurface(s);
     }
-    if (SUCCEEDED(hrCo)) CoUninitialize();
-    return result;
-}
-
-static HFONT MakeFont(int h, int weight, DWORD quality, const char* face)
-{
-    return CreateFontA(-h, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                       CLIP_DEFAULT_PRECIS, quality, DEFAULT_PITCH, face);
-}
-
-static void DrawShadowText(HDC dc, const char* s, RECT r, UINT fmt, COLORREF col, int off)
-{
-    RECT sh = r;
-    OffsetRect(&sh, off, off);
-    SetTextColor(dc, RGB(40, 40, 40));
-    DrawTextA(dc, s, -1, &sh, fmt);
-    SetTextColor(dc, col);
-    DrawTextA(dc, s, -1, &r, fmt);
-}
-
-// Shadowed label blended over dc at `alpha` (0..255)
-static void DrawFadedText(HDC dc, HFONT font, const char* s, const RECT& r, COLORREF col, BYTE alpha)
-{
-    const UINT fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
-    const int w = r.right - r.left, h = r.bottom - r.top;
-    HDC tmp = CreateCompatibleDC(dc);
-    HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
-    HGDIOBJ oldBmp = SelectObject(tmp, bmp), oldFont = SelectObject(tmp, font);
-    BitBlt(tmp, 0, 0, w, h, dc, r.left, r.top, SRCCOPY);
-    SetBkMode(tmp, TRANSPARENT);
-    DrawShadowText(tmp, s, RECT{ 0, 0, w, h }, fmt, col, 3);
-    BLENDFUNCTION bf = { AC_SRC_OVER, 0, alpha, 0 };
-    AlphaBlend(dc, r.left, r.top, w, h, tmp, 0, 0, w, h, bf);
-    SelectObject(tmp, oldFont);
-    SelectObject(tmp, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(tmp);
+    stbi_image_free(px);
+    return t;
 }
 
 CLauncherDlg::~CLauncherDlg()
 {
-    for (HGDIOBJ o : { (HGDIOBJ)m_bg, (HGDIOBJ)m_font, (HGDIOBJ)m_small })
-        if (o) DeleteObject(o);
+    for (auto& t : m_texts) SDL_DestroyTexture(t.second);
+    for (auto& t : m_icons) if (t.second) SDL_DestroyTexture(t.second);
+    if (m_bg) SDL_DestroyTexture(m_bg);
+    if (m_renderer) SDL_DestroyRenderer(m_renderer);
+    if (m_window) SDL_DestroyWindow(m_window);
+    if (m_hand) SDL_DestroyCursor(m_hand);
+    if (m_arrow) SDL_DestroyCursor(m_arrow);
+    Font_Free(m_font);
+    Font_Free(m_small);
+    Font_Free(m_bold);
 }
 
-INT_PTR CLauncherDlg::DoModal()
+bool CLauncherDlg::Create()
 {
-    return DialogBoxParamA(theApp.m_hInstance, MAKEINTRESOURCEA(IDD_LAUNCHER), NULL, DlgProc, (LPARAM)this);
-}
+    m_window = SDL_CreateWindow("OpenSOW", kWndW, kWndH, SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN);
+    if (!m_window) return false;
+    m_renderer = SDL_CreateRenderer(m_window, NULL);
+    if (!m_renderer) return false;
+    SDL_SetRenderLogicalPresentation(m_renderer, kWndW, kWndH, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    SDL_SetRenderVSync(m_renderer, 1);
+    SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    SDL_SetWindowHitTest(m_window, HitTestCb, this);   // drag the borderless window by its background
 
-INT_PTR CALLBACK CLauncherDlg::DlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
-{
-    CLauncherDlg* self = (CLauncherDlg*)GetWindowLongPtrA(h, DWLP_USER);
-    if (msg == WM_INITDIALOG) {
-        self = (CLauncherDlg*)lp;
-        self->m_hWnd = h;
-        SetWindowLongPtrA(h, DWLP_USER, (LONG_PTR)self);
-        self->OnInit();
-        return TRUE;
-    }
-    if (!self) return FALSE;
-    const POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-    switch (msg) {
-    case WM_PAINT:       self->OnPaint(); return TRUE;
-    case WM_MOUSEMOVE:   self->OnMouseMove(pt); return TRUE;
-    case WM_MOUSELEAVE:  self->m_tracking = false; self->OnMouseMove(POINT{ -1, -1 }); return TRUE;
-    case WM_LBUTTONDOWN: self->OnClick(pt); return TRUE;
-    case WM_APP_BUILD_DONE: self->OnBuildDone(); return TRUE;
-    case WM_CLOSE:       if (!self->m_building) EndDialog(h, IDCANCEL); return TRUE;
-    case WM_COMMAND:
-        if (LOWORD(wp) == IDC_GPU && HIWORD(wp) == CBN_SELCHANGE) { self->OnGpuChanged(); return TRUE; }
-        if (LOWORD(wp) != IDOK && LOWORD(wp) != IDCANCEL) return FALSE;
-        if (!self->m_building) EndDialog(h, LOWORD(wp));
-        return TRUE;
-    case WM_ERASEBKGND:
-    case WM_SETCURSOR:
-        if (msg == WM_SETCURSOR) SetCursor(LoadCursor(NULL, self->m_hover >= 0 ? IDC_HAND : IDC_ARROW));
-        SetWindowLongPtrA(h, DWLP_MSGRESULT, TRUE);
-        return TRUE;
-    }
-    return FALSE;
-}
-
-void CLauncherDlg::OnInit()
-{
-    HICON icon = theApp.LoadIcon(128);
-    SendMessageA(m_hWnd, WM_SETICON, ICON_BIG,   (LPARAM)icon);
-    SendMessageA(m_hWnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
-    SetWindowTextA(m_hWnd, "OpenSOW");
-    for (HWND c = GetWindow(m_hWnd, GW_CHILD); c; ) {   // drop template controls
-        HWND next = GetWindow(c, GW_HWNDNEXT);
-        DestroyWindow(c);
-        c = next;
-    }
-
-    m_bg    = LoadImageResource(IDR_LAUNCHER_BG);
-    m_font  = MakeFont(40, FW_BOLD, ANTIALIASED_QUALITY, "Arial");
-    m_small = MakeFont(11, FW_NORMAL, CLEARTYPE_QUALITY, "Segoe UI");
-
+    m_bg    = LoadBackground(m_renderer);
+    m_font  = Font_Create(-40, true, "Arial");
+    m_small = Font_Create(-11, false, "Segoe UI");
+    m_bold  = Font_Create(-13, true, "Segoe UI");
+    m_hand  = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+    m_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
     InitGpuList();
 
-    const int w = 420, h = 56, gap = 2, x = (kWndW - w) / 2;
-    for (int i = 0, y = 96; i < BTN_COUNT; ++i, y += h + gap)
+    const int w = 420, h = 46, gap = 2, x = (kWndW - w) / 2;
+    for (int i = 0, y = 88; i < BTN_COUNT; ++i, y += h + gap)
         SetRect(&m_btn[i], x, y, x + w, y + h);
-
-    // client area kWndW x kWndH, centred on the work area
-    RECT rc = { 0, 0, kWndW, kWndH }, work = {};
-    AdjustWindowRectEx(&rc, (DWORD)GetWindowLongA(m_hWnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongA(m_hWnd, GWL_EXSTYLE));
-    SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0);
-    SetWindowPos(m_hWnd, NULL, work.left + ((work.right - work.left) - (rc.right - rc.left)) / 2, work.top + ((work.bottom - work.top) - (rc.bottom - rc.top)) / 2,
-                 (rc.right - rc.left), (rc.bottom - rc.top), SWP_NOZORDER);
+    return true;
 }
 
-int CLauncherDlg::HitTest(POINT pt) const
+int CLauncherDlg::DoModal()
+{
+    if (!Create()) {                                 // no launcher: start straight away when possible
+        SowLog("Launcher window failed: %s", SDL_GetError());
+        return theApp.m_bAssetsReady ? IDOK : IDCANCEL;
+    }
+    Paint();
+    SDL_ShowWindow(m_window);
+    SDL_RaiseWindow(m_window);
+
+    while (!m_result) {
+        SDL_Event e;
+        if (SDL_WaitEventTimeout(&e, 50)) {
+            do {
+                SDL_ConvertEventToRenderCoordinates(m_renderer, &e);
+                switch (e.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                    if (m_dsOpen) CloseDatasets();
+                    if (!m_building) m_result = IDCANCEL;
+                    break;
+                case SDL_EVENT_MOUSE_MOTION:
+                    OnMouseMove((int)e.motion.x, (int)e.motion.y);
+                    break;
+                case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+                    OnMouseMove(-1, -1);
+                    break;
+                case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                    if (e.button.button == SDL_BUTTON_LEFT) OnClick((int)e.button.x, (int)e.button.y);
+                    break;
+                case SDL_EVENT_MOUSE_WHEEL:
+                    if (m_dsOpen) DsWheel((int)e.wheel.mouse_x, (int)e.wheel.mouse_y, e.wheel.y);
+                    break;
+                case SDL_EVENT_KEY_DOWN:
+                    if (m_dsOpen) {
+                        if (e.key.key == SDLK_ESCAPE) CloseDatasets();
+                    } else if (e.key.key == SDLK_ESCAPE) {
+                        if (m_gpuOpen) m_gpuOpen = false;
+                        else if (!m_building) m_result = IDCANCEL;
+                    } else if (e.key.key == SDLK_RETURN && !m_building && theApp.m_bAssetsReady) {
+                        m_result = IDOK;
+                    }
+                    break;
+                }
+            } while (!m_result && SDL_PollEvent(&e));
+        }
+        if (m_buildDone.exchange(false)) OnBuildDone();
+        if (!m_result) Paint();
+    }
+    SDL_HideWindow(m_window);
+    return m_result;
+}
+
+SDL_HitTestResult SDLCALL CLauncherDlg::HitTestCb(SDL_Window*, const SDL_Point* pt, void* user)
+{
+    const CLauncherDlg* self = (const CLauncherDlg*)user;
+    if (self->m_dsOpen) return pt->y < kDsList[0].top - 2 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
+    const RECT gpu = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.right, kGpuRect.bottom };
+    if (self->m_gpuOpen || self->HitTest(pt->x, pt->y) >= 0 || InRect(gpu, pt->x, pt->y)) return SDL_HITTEST_NORMAL;
+    return SDL_HITTEST_DRAGGABLE;
+}
+
+int CLauncherDlg::HitTest(int x, int y) const
 {
     for (int i = 0; i < BTN_COUNT; ++i)
-        if (PtInRect(&m_btn[i], pt)) return i;
+        if (InRect(m_btn[i], x, y)) return i;
     return -1;
 }
 
-void CLauncherDlg::OnPaint()
+int CLauncherDlg::GpuItemAt(int x, int y) const
 {
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(m_hWnd, &ps);
-    HDC buf = CreateCompatibleDC(dc);                // double-buffered
-    HBITMAP bb = CreateCompatibleBitmap(dc, kWndW, kWndH);
-    HGDIOBJ oldBB = SelectObject(buf, bb);
-
-    RECT full = { 0, 0, kWndW, kWndH };
-    FillRect(buf, &full, (HBRUSH)GetStockObject(BLACK_BRUSH));
-    if (m_bg) {
-        HDC mem = CreateCompatibleDC(dc);
-        HGDIOBJ old = SelectObject(mem, m_bg);
-        BitBlt(buf, 0, 0, kWndW, kWndH, mem, 0, 0, SRCCOPY);
-        SelectObject(mem, old);
-        DeleteDC(mem);
+    if (!m_gpuOpen) return -1;
+    const int n = (int)m_gpus.size();
+    for (int i = 0; i < n; ++i) {
+        const RECT r = { kGpuRect.left, kGpuRect.top - (n - i) * kGpuItemH, kGpuRect.right, kGpuRect.top - (n - i - 1) * kGpuItemH };
+        if (InRect(r, x, y)) return i;
     }
-    SetBkMode(buf, TRANSPARENT);
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+void CLauncherDlg::DrawText(const char* s, const RECT& r, SowFont* font, COLORREF col, UINT fmt, BYTE alpha)
+{
+    if (!font || !s || !*s) return;
+    const std::string key = StrFormat("%p|", (void*)font) + s;
+    SDL_Texture*& t = m_texts[key];
+    int w = 0, h = 0;
+    if (!t) {
+        const std::vector<BYTE> cov = Font_Coverage(font, Font_Unicode(s), 0, 0, w, h);
+        std::vector<Uint32> px(cov.size());
+        for (size_t i = 0; i < cov.size(); ++i) px[i] = (Uint32)cov[i] << 24 | 0xFFFFFF;
+        t = SDL_CreateTexture(m_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (!t) return;
+        SDL_UpdateTexture(t, NULL, px.data(), w * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    }
+    float fw = 0, fh = 0;
+    SDL_GetTextureSize(t, &fw, &fh);
+    w = (int)fw; h = (int)fh;
+    int x = r.left, y = r.top;
+    if (fmt & DT_CENTER)     x = (r.left + r.right - w) / 2;
+    else if (fmt & DT_RIGHT) x = r.right - w;
+    if (fmt & DT_VCENTER)     y = (r.top + r.bottom - h) / 2;
+    else if (fmt & DT_BOTTOM) y = r.bottom - h;
+    SDL_SetTextureColorMod(t, GetRValue(col), GetGValue(col), GetBValue(col));
+    SDL_SetTextureAlphaMod(t, alpha);
+    const SDL_FRect dst = { (float)x, (float)y, fw, fh };
+    SDL_RenderTexture(m_renderer, t, NULL, &dst);
+}
+
+void CLauncherDlg::DrawShadowText(const char* s, const RECT& r, SowFont* font, COLORREF col, UINT fmt, int off, BYTE alpha)
+{
+    RECT sh = r;
+    OffsetRect(&sh, off, off);
+    DrawText(s, sh, font, RGB(40, 40, 40), fmt, alpha);
+    DrawText(s, r, font, col, fmt, alpha);
+}
+
+void CLauncherDlg::Paint()
+{
+    SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
+    SDL_RenderClear(m_renderer);
+    if (m_bg) SDL_RenderTexture(m_renderer, m_bg, NULL, NULL);
+    if (m_dsOpen) {
+        PaintDatasets();
+        SDL_RenderPresent(m_renderer);
+        return;
+    }
 
     // hovered: white and opaque, others: grey at 60%
-    HGDIOBJ oldFont = SelectObject(buf, m_font);
+    const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
     for (int i = 0; i < BTN_COUNT; ++i) {
         const char* label = i == BTN_BUILD && m_building ? "BUILDING..." : kLabels[i];
         if (i == m_hover && !m_building)
-            DrawShadowText(buf, label, m_btn[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE, RGB(255, 255, 255), 3);
+            DrawShadowText(label, m_btn[i], m_font, RGB(255, 255, 255), center, 3);
         else
-            DrawFadedText(buf, m_font, label, m_btn[i], m_building ? RGB(110, 110, 110) : RGB(200, 200, 200), 153);
+            DrawShadowText(label, m_btn[i], m_font, m_building ? RGB(110, 110, 110) : RGB(200, 200, 200), center, 3, 153);
     }
 
-    SelectObject(buf, m_small);
-    RECT vr = { 6, kWndH - 20, kWndW / 2, kWndH - 4 };
-    DrawShadowText(buf, "v" SOW_PROJECT_VERSION, vr, DT_LEFT | DT_BOTTOM | DT_SINGLELINE, RGB(220, 220, 220), 1);
-    RECT gr = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.left - 6, kGpuRect.bottom };
-    DrawShadowText(buf, "GPU", gr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, RGB(220, 220, 220), 1);
-    SelectObject(buf, oldFont);
+    const RECT vr = { 6, kWndH - 20, kWndW / 2, kWndH - 4 };
+    DrawShadowText("v" SOW_PROJECT_VERSION, vr, m_small, RGB(220, 220, 220), DT_LEFT | DT_BOTTOM | DT_SINGLELINE, 1);
+    const RECT gr = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.left - 6, kGpuRect.bottom };
+    DrawShadowText("GPU", gr, m_small, RGB(220, 220, 220), DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 1);
 
-    BitBlt(dc, 0, 0, kWndW, kWndH, buf, 0, 0, SRCCOPY);
-    SelectObject(buf, oldBB);
-    DeleteObject(bb);
-    DeleteDC(buf);
-    EndPaint(m_hWnd, &ps);
+    // GPU drop-down: box with the choice and an arrow, the list opens upwards
+    FillRect(m_renderer, kGpuRect, RGB(25, 25, 25), 230);
+    FrameRect(m_renderer, kGpuRect, RGB(120, 120, 120));
+    RECT tr = kGpuRect;
+    tr.left += 6; tr.right -= 20;
+    const std::string cur = Font_Ellipsis(m_small, m_gpus[m_gpuSel].c_str(), tr.right - tr.left);
+    DrawText(cur.c_str(), tr, m_small, RGB(230, 230, 230), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    const float ax = (float)kGpuRect.right - 12, ay = (float)(kGpuRect.top + kGpuRect.bottom) / 2;
+    const SDL_FColor ac = { 0.85f, 0.85f, 0.85f, 1.f };
+    const SDL_Vertex arrow[3] = { { { ax - 4, ay - 2 }, ac, { 0, 0 } }, { { ax + 4, ay - 2 }, ac, { 0, 0 } },
+                                  { { ax, ay + 3 }, ac, { 0, 0 } } };
+    SDL_RenderGeometry(m_renderer, NULL, arrow, 3, NULL, 0);
+    if (m_gpuOpen) {
+        const int n = (int)m_gpus.size();
+        const RECT list = { kGpuRect.left, kGpuRect.top - n * kGpuItemH, kGpuRect.right, kGpuRect.top };
+        FillRect(m_renderer, list, RGB(20, 20, 20), 245);
+        for (int i = 0; i < n; ++i) {
+            RECT r = { list.left, list.top + i * kGpuItemH, list.right, list.top + (i + 1) * kGpuItemH };
+            if (i == m_gpuHover) FillRect(m_renderer, r, RGB(60, 90, 60));
+            r.left += 6; r.right -= 6;
+            const std::string name = Font_Ellipsis(m_small, m_gpus[i].c_str(), r.right - r.left);
+            DrawText(name.c_str(), r, m_small, i == m_gpuSel ? RGB(160, 255, 160) : RGB(220, 220, 220),
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        }
+        FrameRect(m_renderer, list, RGB(120, 120, 120));
+    }
+    SDL_RenderPresent(m_renderer);
 }
 
-void CLauncherDlg::OnMouseMove(POINT pt)
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+void CLauncherDlg::OnMouseMove(int x, int y)
 {
-    if (!m_tracking && pt.x >= 0) {
-        TRACKMOUSEEVENT tme = { sizeof tme, TME_LEAVE, m_hWnd, 0 };
-        m_tracking = TrackMouseEvent(&tme) != FALSE;
+    if (m_dsOpen) {
+        m_dsHover = DsHitTest(x, y);
+        SDL_SetCursor(m_dsHover.part >= DS_UP ? m_hand : m_arrow);
+        return;
     }
-    const int hover = HitTest(pt);
-    if (hover != m_hover) {
-        m_hover = hover;
-        InvalidateRect(m_hWnd, NULL, FALSE);
-    }
+    m_hover = m_gpuOpen ? -1 : HitTest(x, y);
+    m_gpuHover = GpuItemAt(x, y);
+    const bool hand = (m_hover >= 0 && !m_building) || m_gpuHover >= 0 || InRect(kGpuRect, x, y);
+    SDL_SetCursor(hand ? m_hand : m_arrow);
 }
 
-void CLauncherDlg::OnClick(POINT pt)
+void CLauncherDlg::OnClick(int x, int y)
 {
-    const int btn = m_building ? -1 : HitTest(pt);  // no input while building
+    if (m_dsOpen) { DsClick(x, y); return; }
+    if (m_gpuOpen) {                                 // any click closes the list
+        const int item = GpuItemAt(x, y);
+        m_gpuOpen = false;
+        if (item >= 0) SelectGpu(item);
+        OnMouseMove(x, y);
+        return;
+    }
+    if (InRect(kGpuRect, x, y)) {
+        m_gpuOpen = true;
+        OnMouseMove(x, y);
+        return;
+    }
+    const int btn = m_building ? -1 : HitTest(x, y);  // no input while building
     if (btn < 0) return;
     g_Sound.PlayFile(kClick);
     switch (btn) {
     case BTN_LAUNCH:
-        if (theApp.m_bAssetsReady) EndDialog(m_hWnd, IDOK);
-        else MessageBoxA(m_hWnd, ("OpenSOWData has not been built yet:\n" + g_strCDRoot +
-                         "\n\nUse \"Build assets\" first.").c_str(), "Launch", MB_OK | MB_ICONEXCLAMATION);
+        if (theApp.m_bAssetsReady) m_result = IDOK;
+        else SowShowMessageBox(m_window, "Launch", ("OpenSOWData has not been built yet:\n" + g_strCDRoot +
+                               "\n\nUse \"Build assets\" first.").c_str(), MB_OK | MB_ICONEXCLAMATION);
         break;
     case BTN_BUILD:  StartBuild(); break;
+    case BTN_DATASETS: OpenDatasets(); break;
     case BTN_GITHUB: SowOpenUrl(kGithubUrl); break;
-    case BTN_EXIT:   SDL_Delay(100); EndDialog(m_hWnd, IDCANCEL); break;
+    case BTN_EXIT:   SDL_Delay(100); m_result = IDCANCEL; break;
     }
 }
 
-// Build assets: original Data\ -> OpenSOWData\ (Config\ and SaveGame\ are kept).
+// Build assets: original Data\ -> OpenSOWData\Stock_DS\ (user files and mods are kept).
 // The only place that reads Data\.
 void CLauncherDlg::StartBuild()
 {
     const std::string root = SowOriginalDataRoot();
     if (root.empty()) {
-        MessageBoxA(m_hWnd, "The original Data folder (with Data\\generic.file) was not found next to "
-                    "the game or OpenSOWData.", "Build assets", MB_OK | MB_ICONERROR);
+        SowShowMessageBox(m_window, "Build assets", "The original Data folder (with Data/generic.file) was not found next to "
+                          "the game or OpenSOWData.", MB_OK | MB_ICONERROR);
         return;
     }
     const std::string msg = "Export the original game data into open formats?\n\n"
                         "From: " + root + "Data\\\nTo: " + g_strCDRoot + "\n\n"
                         "Existing files there will be overwritten (settings and savegames are kept).";
-    if (MessageBoxA(m_hWnd, msg.c_str(), "Build assets", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (SowShowMessageBox(m_window, "Build assets", msg.c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
     m_buildRoot = root;
     m_building = true;
     m_hover = -1;
-    InvalidateRect(m_hWnd, NULL, FALSE);
     auto worker = [](void* p) -> int {
         CLauncherDlg* self = (CLauncherDlg*)p;
         AssetBuildResult r = BuildAssets(self->m_buildRoot, g_strCDRoot);
         self->m_buildOk = r.ok;
         self->m_buildMsg = r.message;
-        PostMessageA(self->m_hWnd, WM_APP_BUILD_DONE, 0, 0);
+        self->m_buildDone = true;
         return 0;
     };
     if (SDL_Thread* t = SDL_CreateThread(worker, "BuildAssets", this)) { SDL_DetachThread(t); return; }
     m_building = false;
-    MessageBoxA(m_hWnd, "Cannot start the build.", "Build assets", MB_OK | MB_ICONERROR);
+    SowShowMessageBox(m_window, "Build assets", "Cannot start the build.", MB_OK | MB_ICONERROR);
 }
 
 void CLauncherDlg::OnBuildDone()
 {
     m_building = false;
     theApp.RecheckAssets();                          // Launch works once the marker is there
-    InvalidateRect(m_hWnd, NULL, FALSE);
+    Paint();
     const std::string text = (m_buildOk ? "Assets built successfully.\n\n" : "Building assets failed.\n\n") + m_buildMsg;
-    MessageBoxA(m_hWnd, text.c_str(), "Build assets", MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
+    SowShowMessageBox(m_window, "Build assets", text.c_str(), MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
 }
 
-// GPU used by the game: [Display] Gpu in SOWApp.ini, empty = high performance GPU
+// GPU used by the game: [Display] Gpu in playerSettings.cfg, empty = high performance GPU
 void CLauncherDlg::InitGpuList()
 {
-    SetWindowLongA(m_hWnd, GWL_STYLE, GetWindowLongA(m_hWnd, GWL_STYLE) | WS_CLIPCHILDREN);
-    m_gpu = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST,
-                            kGpuRect.left, kGpuRect.top, kGpuRect.right - kGpuRect.left, 200,
-                            m_hWnd, (HMENU)IDC_GPU, theApp.m_hInstance, NULL);
-    SendMessageA(m_gpu, WM_SETFONT, (WPARAM)m_small, FALSE);
     const std::string cur = IniGetString(SowIniPath(), "Display", "Gpu");
-    SendMessageA(m_gpu, CB_ADDSTRING, 0, (LPARAM)kGpuAuto);
-    int sel = 0;
+    m_gpus.assign(1, kGpuAuto);
+    m_gpuSel = 0;
     for (const std::string& name : Gfx::Adapters()) {
-        const int i = (int)SendMessageA(m_gpu, CB_ADDSTRING, 0, (LPARAM)name.c_str());
-        if (name == cur) sel = i;
+        if (name == cur) m_gpuSel = (int)m_gpus.size();
+        m_gpus.push_back(name);
     }
-    SendMessageA(m_gpu, CB_SETCURSEL, sel, 0);
 }
 
-void CLauncherDlg::OnGpuChanged()
+void CLauncherDlg::SelectGpu(int i)
 {
-    const int sel = (int)SendMessageA(m_gpu, CB_GETCURSEL, 0, 0);
-    char name[256] = {};
-    if (sel > 0) SendMessageA(m_gpu, CB_GETLBTEXT, sel, (LPARAM)name);
-    IniSetString(SowIniPath(), "Display", "Gpu", name);
+    if (i < 0 || i >= (int)m_gpus.size()) return;
+    m_gpuSel = i;
+    IniSetString(SowIniPath(), "Display", "Gpu", i > 0 ? m_gpus[i].c_str() : "");
+}
+
+// ---------------------------------------------------------------------------
+// Manage DS: enabled datasets (left, top = highest priority) and disabled ones (right)
+// ---------------------------------------------------------------------------
+
+static RECT DsItemRect(int list, int visibleRow)
+{
+    const RECT& l = kDsList[list];
+    const int top = l.top + visibleRow * kDsItemH;
+    return RECT{ l.left, top, l.right, top + kDsItemH };
+}
+
+// hover buttons of an item: up / down (enabled list only) and enable / disable
+static RECT DsPartRect(int list, const RECT& item, int part)
+{
+    const int r = item.right - 4, t = item.top;
+    if (part == DS_UP)   return RECT{ r - 18, t + 4, r, t + 22 };
+    if (part == DS_DOWN) return RECT{ r - 18, t + 24, r, t + 42 };
+    return list == 0 ? RECT{ r - 42, t + 14, r - 24, t + 32 } : RECT{ r - 18, t + 14, r, t + 32 };
+}
+
+// filled triangle in r: 0 up, 1 down, 2 left, 3 right
+static void DrawArrow(SDL_Renderer* rd, const RECT& r, int dir, COLORREF c)
+{
+    const float cx = (r.left + r.right) / 2.f, cy = (r.top + r.bottom) / 2.f, s = 4.f;
+    SDL_FPoint p[3];
+    switch (dir) {
+    case 0:  p[0] = { cx - s, cy + s / 2 }; p[1] = { cx + s, cy + s / 2 }; p[2] = { cx, cy - s / 2 - 1 }; break;
+    case 1:  p[0] = { cx - s, cy - s / 2 }; p[1] = { cx + s, cy - s / 2 }; p[2] = { cx, cy + s / 2 + 1 }; break;
+    case 2:  p[0] = { cx + s / 2, cy - s }; p[1] = { cx + s / 2, cy + s }; p[2] = { cx - s / 2 - 1, cy }; break;
+    default: p[0] = { cx - s / 2, cy - s }; p[1] = { cx - s / 2, cy + s }; p[2] = { cx + s / 2 + 1, cy }; break;
+    }
+    const SDL_FColor fc = { GetRValue(c) / 255.f, GetGValue(c) / 255.f, GetBValue(c) / 255.f, 1.f };
+    const SDL_Vertex v[3] = { { p[0], fc, { 0, 0 } }, { p[1], fc, { 0, 0 } }, { p[2], fc, { 0, 0 } } };
+    SDL_RenderGeometry(rd, NULL, v, 3, NULL, 0);
+}
+
+std::vector<int> CLauncherDlg::DsRows(int list) const
+{
+    std::vector<int> rows;
+    const std::vector<SowDataset>& all = Datasets_List();
+    for (int i = 0; i < (int)all.size(); ++i)
+        if (all[i].enabled == (list == 0)) rows.push_back(i);
+    return rows;
+}
+
+SDL_Texture* CLauncherDlg::DsIcon(const std::string& folder, const std::string& dir)
+{
+    auto it = m_icons.find(folder);
+    if (it != m_icons.end()) return it->second;
+    SDL_Texture* t = NULL;
+    std::vector<BYTE> file;
+    int w = 0, h = 0, n = 0;
+    BYTE* px = ReadFileBytes(dir + "icon.png", file) && !file.empty()
+             ? stbi_load_from_memory(file.data(), (int)file.size(), &w, &h, &n, 4) : NULL;
+    if (px) {
+        if (SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, px, w * 4)) {
+            t = SDL_CreateTextureFromSurface(m_renderer, s);
+            SDL_DestroySurface(s);
+        }
+        stbi_image_free(px);
+    }
+    m_icons[folder] = t;
+    return t;
+}
+
+void CLauncherDlg::OpenDatasets()
+{
+    Datasets_Load();                                 // rescan: folders may have been added
+    for (auto& t : m_icons) if (t.second) SDL_DestroyTexture(t.second);
+    m_icons.clear();
+    m_dsOpen = true;
+    m_dsChanged = false;
+    m_dsHover = DsHit();
+    m_dsScroll[0] = m_dsScroll[1] = 0;
+    m_hover = -1;
+    m_gpuOpen = false;
+}
+
+void CLauncherDlg::CloseDatasets()
+{
+    m_dsOpen = false;
+    if (m_dsChanged) {
+        Datasets_Save();
+        if (m_bg) SDL_DestroyTexture(m_bg);          // the background may come from a dataset
+        m_bg = LoadBackground(m_renderer);
+    }
+    m_dsHover = DsHit();
+}
+
+CLauncherDlg::DsHit CLauncherDlg::DsHitTest(int x, int y) const
+{
+    DsHit h;
+    if (InRect(kDsDone, x, y)) { h.part = DS_DONE; return h; }
+    for (int list = 0; list < 2; ++list) {
+        if (!InRect(kDsList[list], x, y)) continue;
+        const int v = (y - kDsList[list].top) / kDsItemH;
+        const int row = m_dsScroll[list] + v;
+        if (v >= kDsVisible || row >= (int)DsRows(list).size()) return h;
+        h.list = list;
+        h.row = row;
+        h.part = DS_BODY;
+        const RECT item = DsItemRect(list, v);
+        for (int part = DS_UP; part <= DS_TOGGLE; ++part) {
+            if (list == 1 && part != DS_TOGGLE) continue;
+            if (InRect(DsPartRect(list, item, part), x, y)) h.part = part;
+        }
+        return h;
+    }
+    return h;
+}
+
+void CLauncherDlg::DsClick(int x, int y)
+{
+    const DsHit h = DsHitTest(x, y);
+    if (h.part < DS_UP) return;
+    g_Sound.PlayFile(kClick);
+    if (h.part == DS_DONE) { CloseDatasets(); return; }
+
+    std::vector<SowDataset>& all = Datasets_List();
+    const std::vector<int> rows = DsRows(h.list);
+    const int i = rows[h.row];
+    if (h.part == DS_UP && h.row > 0)                         std::swap(all[i], all[rows[h.row - 1]]);
+    else if (h.part == DS_DOWN && h.row + 1 < (int)rows.size()) std::swap(all[i], all[rows[h.row + 1]]);
+    else if (h.part == DS_TOGGLE)                              all[i].enabled = !all[i].enabled;
+    else return;
+    m_dsChanged = true;
+    for (int list = 0; list < 2; ++list)
+        m_dsScroll[list] = max(0, min(m_dsScroll[list], (int)DsRows(list).size() - kDsVisible));
+    OnMouseMove(x, y);
+}
+
+void CLauncherDlg::DsWheel(int x, int y, float dy)
+{
+    for (int list = 0; list < 2; ++list) {
+        if (!InRect(kDsList[list], x, y)) continue;
+        const int maxScroll = max(0, (int)DsRows(list).size() - kDsVisible);
+        m_dsScroll[list] = max(0, min(maxScroll, m_dsScroll[list] - (dy > 0 ? 1 : dy < 0 ? -1 : 0)));
+        OnMouseMove(x, y);
+    }
+}
+
+void CLauncherDlg::PaintDatasets()
+{
+    const RECT all = { 0, 0, kWndW, kWndH };
+    FillRect(m_renderer, all, RGB(10, 10, 10), 225);
+    const UINT left = DT_LEFT | DT_VCENTER | DT_SINGLELINE;
+    static const char* kHeads[2] = { "ENABLED (top = highest priority)", "DISABLED" };
+    const std::vector<SowDataset>& sets = Datasets_List();
+
+    for (int list = 0; list < 2; ++list) {
+        const RECT& l = kDsList[list];
+        const RECT head = { l.left + 2, 10, l.right, l.top - 2 };
+        DrawShadowText(kHeads[list], head, m_bold, RGB(230, 230, 230), left, 1);
+        FillRect(m_renderer, l, RGB(25, 25, 25), 200);
+
+        const std::vector<int> rows = DsRows(list);
+        if (rows.empty()) DrawText("No datasets", l, m_small, RGB(130, 130, 130), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        for (int v = 0; v < kDsVisible; ++v) {
+            const int row = m_dsScroll[list] + v;
+            if (row >= (int)rows.size()) break;
+            const SowDataset& ds = sets[rows[row]];
+            const RECT item = DsItemRect(list, v);
+            const bool hover = m_dsHover.list == list && m_dsHover.row == row;
+            if (hover) FillRect(m_renderer, item, RGB(45, 60, 45), 230);
+
+            const RECT icon = { item.left + 4, item.top + 4, item.left + 42, item.top + 42 };
+            if (SDL_Texture* t = DsIcon(ds.folder, ds.dir)) {
+                const SDL_FRect f = FRect(icon);
+                SDL_RenderTexture(m_renderer, t, NULL, &f);
+            } else {
+                FillRect(m_renderer, icon, RGB(50, 50, 50));
+            }
+            FrameRect(m_renderer, icon, RGB(90, 90, 90));
+
+            const int tl = item.left + 48, tr = item.right - (hover ? 50 : 6);
+            std::string title = ds.name + (ds.version.empty() ? "" : "  v" + ds.version);
+            const RECT r1 = { tl, item.top + 2, tr, item.top + 17 };
+            const RECT r2 = { tl, item.top + 17, tr, item.top + 30 };
+            const RECT r3 = { tl, item.top + 30, tr, item.top + 44 };
+            DrawText(Font_Ellipsis(m_bold, title.c_str(), tr - tl).c_str(), r1, m_bold, RGB(235, 235, 235), left);
+            if (!ds.author.empty())
+                DrawText(Font_Ellipsis(m_small, ("by " + ds.author).c_str(), tr - tl).c_str(), r2, m_small, RGB(160, 160, 160), left);
+            DrawText(Font_Ellipsis(m_small, ds.description.c_str(), tr - tl).c_str(), r3, m_small, RGB(200, 200, 200), left);
+
+            if (hover) {
+                for (int part = DS_UP; part <= DS_TOGGLE; ++part) {
+                    if (list == 1 && part != DS_TOGGLE) continue;
+                    const RECT b = DsPartRect(list, item, part);
+                    FillRect(m_renderer, b, m_dsHover.part == part ? RGB(90, 130, 90) : RGB(60, 60, 60));
+                    const int dir = part == DS_UP ? 0 : part == DS_DOWN ? 1 : list == 0 ? 3 : 2;
+                    DrawArrow(m_renderer, b, dir, RGB(230, 230, 230));
+                }
+            }
+            SDL_SetRenderDrawColor(m_renderer, 60, 60, 60, 255);
+            SDL_RenderLine(m_renderer, (float)item.left, (float)item.bottom - 1, (float)item.right, (float)item.bottom - 1);
+        }
+        // scroll bar when the list is longer than the view
+        if ((int)rows.size() > kDsVisible) {
+            const int h = l.bottom - l.top;
+            const int barH = max(12, h * kDsVisible / (int)rows.size());
+            const int barY = l.top + (h - barH) * m_dsScroll[list] / ((int)rows.size() - kDsVisible);
+            FillRect(m_renderer, RECT{ l.right - 3, barY, l.right, barY + barH }, RGB(140, 140, 140));
+        }
+        FrameRect(m_renderer, l, RGB(90, 90, 90));
+    }
+
+    const RECT note = { 10, kDsDone.top, kDsDone.left - 8, kDsDone.bottom };
+    DrawText("Stock_DS is always loaded last.", note, m_small, RGB(150, 150, 150), left);
+    const bool doneHover = m_dsHover.part == DS_DONE;
+    DrawShadowText("DONE", kDsDone, m_bold, doneHover ? RGB(255, 255, 255) : RGB(200, 200, 200),
+                   DT_CENTER | DT_VCENTER | DT_SINGLELINE, 1, doneHover ? 255 : 170);
 }

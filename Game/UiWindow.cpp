@@ -120,7 +120,7 @@ bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int 
     Gfx::Text("-", minus, Font, Text, DT_CENTER);
     Gfx::Text("+", plus, Font, Text, DT_CENTER);
     char buf[32];
-    sprintf_s(buf, "%d", value);
+    snprintf(buf, sizeof buf, "%d", value);
     Gfx::Text(buf, field, Font, Text, DT_CENTER);
 
     // click: step (shift x10), wheel over the field: step

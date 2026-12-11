@@ -1,7 +1,14 @@
 // Platform.cpp - see Platform.h
+#define _CRT_SECURE_NO_WARNINGS
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>                                 // before Platform.h (same type names)
+#endif
 #include "Platform.h"
 #ifndef _WIN32
 #include <unistd.h>
+#include <sys/statvfs.h>
 #endif
 
 std::string SowNativePath(const std::string& p)
@@ -13,6 +20,11 @@ std::string SowNativePath(const std::string& p)
     std::replace(s.begin(), s.end(), '\\', '/');
     return s;
 #endif
+}
+
+FILE* SowFopen(const std::string& p, const char* mode)
+{
+    return fopen(SowNativePath(p).c_str(), mode);
 }
 
 static bool PathType(const std::string& p, SDL_PathType type)
@@ -79,6 +91,55 @@ bool SowSetCurrentDir(const std::string& dir)
 }
 
 bool SowOpenUrl(const char* url) { return SDL_OpenURL(url); }
+
+// Windows-1250: upper case letter -> lower case, 0 = none
+static BYTE LowerOf(BYTE c)
+{
+    if (c >= 'A' && c <= 'Z') return (BYTE)(c + 32);
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x8A && c <= 0x8F && c != 0x8B)) return (BYTE)(c + (c >= 0xC0 ? 0x20 : 0x10));
+    switch (c) { case 0xA3: return 0xB3; case 0xA5: return 0xB9; case 0xAA: return 0xBA; case 0xAF: return 0xBF; case 0xBC: return 0xBE; }
+    return 0;
+}
+
+char* SowStrLower(char* s)
+{
+    for (char* p = s; p && *p; ++p)
+        if (BYTE l = LowerOf((BYTE)*p)) *p = (char)l;
+    return s;
+}
+
+char* SowStrUpper(char* s)
+{
+    for (char* p = s; p && *p; ++p)
+        for (int c = 0x41; c < 0x100; ++c)
+            if (LowerOf((BYTE)c) == (BYTE)*p) { *p = (char)c; break; }
+    return s;
+}
+
+DWORD SowFreeDiskKB(const std::string& path)
+{
+    unsigned long long avail = 0;
+#ifdef _WIN32
+    ULARGE_INTEGER a;
+    if (!GetDiskFreeSpaceExA(path.empty() ? NULL : path.c_str(), &a, NULL, NULL)) return 0xFFFFFFFF;
+    avail = a.QuadPart;
+#else
+    struct statvfs st;
+    if (statvfs(SowNativePath(path.empty() ? "." : path).c_str(), &st) != 0) return 0xFFFFFFFF;
+    avail = (unsigned long long)st.f_bavail * st.f_frsize;
+#endif
+    const unsigned long long kb = avail / 1024;
+    return kb > 0xFFFFFFFF ? 0xFFFFFFFF : (DWORD)kb;
+}
+
+void SowDebugOutput(const char* text)
+{
+#ifdef _WIN32
+    OutputDebugStringA(text);
+#else
+    fputs(text, stderr);
+#endif
+}
 
 int SowShowMessageBox(SDL_Window* parent, const char* title, const char* text, UINT type)
 {

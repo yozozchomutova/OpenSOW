@@ -103,7 +103,7 @@ protected:
             Label(SowTypeName(u.type).c_str());
         }
         char size[32];
-        sprintf_s(size, "Size: %d x %d tiles", f.w, f.h);
+        snprintf(size, sizeof size, "Size: %d x %d tiles", f.w, f.h);
         Label(size, Dim);
         Choice("Team", u.team, kTeamNames);
         IntField("Tile X", u.tileX, 0, max(0, L.tilesW - f.w));
@@ -116,7 +116,7 @@ protected:
             for (int i = 0; i < 5; ++i) {
                 EditorProduct& p = u.production[i];
                 char label[16];
-                sprintf_s(label, "Slot %d", i + 1);
+                snprintf(label, sizeof label, "Slot %d", i + 1);
                 int idx = p.product ? IndexOf(m_products, p.product) + 1 : 0;
                 if (Choice(label, idx, m_productNames)) p.product = idx ? m_products[idx - 1] : 0;
                 if (!p.product) continue;
@@ -274,9 +274,9 @@ protected:
 
         Heading("Size");
         char line[64];
-        sprintf_s(line, "Picture: %d x %d px", L.imageW, L.imageH);
+        snprintf(line, sizeof line, "Picture: %d x %d px", L.imageW, L.imageH);
         Label(line);
-        sprintf_s(line, "Tiles: %d x %d", L.tilesW, L.tilesH);
+        snprintf(line, sizeof line, "Tiles: %d x %d", L.tilesW, L.tilesH);
         Label(line);
         Toggle("Show tile grid", m_grid);
         IntField("Camera X", L.cameraX, 0, 1 << 20, 32);

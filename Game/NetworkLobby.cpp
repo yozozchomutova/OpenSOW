@@ -13,7 +13,7 @@
 #include "LevelEditor.h"
 #include "Ini.h"
 
-static const char kBackground[] = "Pictures\\Stock\\NetworkBackground.jpg";
+static const char kBackground[] = "Pictures/NetworkBackground.jpg";
 static const char kIniSection[] = "Multiplayer";
 
 static const COLORREF kWhite = RGB(255, 255, 255);
@@ -39,7 +39,7 @@ static std::string   s_server;              // "ip:port" shown in the lobby
 
 static int S(int v) { return v * g_screenH / 1080; }
 
-// ---- settings (OpenSOWData\Config\SOWApp.ini) ----
+// ---- settings (playerSettings.cfg) ----
 static std::string IniGet(const char* key, const char* def)
 {
     return IniGetString(SowIniPath(), kIniSection, key, def);
@@ -89,7 +89,7 @@ static void TextField(int f, const RECT& r)
     RECT tr = r;
     tr.left += S(8); tr.right -= S(8);
     std::string t = s_fields[f].text;
-    HFONT font = TextUi_Font(fontH);
+    SowFont* font = TextUi_Font(fontH);
     while (!t.empty() && Gfx::TextSize((t + "_").c_str(), font).cx > tr.right - tr.left) t.erase(0, 1);
     if (focus && (SDL_GetTicks() / 500) % 2) t += "_";
     Gfx::Text(t.c_str(), tr, fontH, kWhite, DT_LEFT);
@@ -182,7 +182,7 @@ static void TeamList(int team, int x, int y, int w)
 }
 
 // Splits a chat line into lines that fit the width
-static void WrapLine(const std::string& text, HFONT font, int width, std::vector<std::string>& out)
+static void WrapLine(const std::string& text, SowFont* font, int width, std::vector<std::string>& out)
 {
     std::string line;
     size_t i = 0;
@@ -209,7 +209,7 @@ static void ChatBox(int x, int y, int w, int h)
     // newest lines at the bottom
     struct Vis { std::string text; bool system; };
     std::vector<Vis> lines;
-    HFONT font = TextUi_Font(fontH);
+    SowFont* font = TextUi_Font(fontH);
     const int maxLines = (h - inputH - S(20)) / lineH;
     const auto& chat = Net::Chat();
     for (int i = (int)chat.size() - 1; i >= 0 && (int)lines.size() < maxLines; --i) {

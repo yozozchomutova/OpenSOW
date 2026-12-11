@@ -13,6 +13,7 @@
 #include "LevelMap.h"
 #include "KeyBindings.h"
 #include "JpegLoader.h"
+#include "Font.h"
 #include <vector>
 #include <initializer_list>
 
@@ -46,11 +47,9 @@ CGameFrame::CGameFrame()
     Display_Load();
     KeyBind_Load();
     // created hidden, ApplyDisplay sets size and mode
-    m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN);
+    m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
+    if (!m_window) m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN);   // no Vulkan loader
     if (!m_window) { SowLog("SDL_CreateWindow failed: %s", SDL_GetError()); return; }
-#ifdef _WIN32
-    m_hWnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(m_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-#endif
     SDL_StartTextInput(m_window);                   // typed characters (save names, chat)
     SetOsCursorHidden(true);
 }
@@ -87,55 +86,52 @@ static bool LoadSpriteFonts()
 {
     static const struct { const char* name; SowFrame* frames; int max; } kSets[] = {
         { "cursor",                             g_sprCursor,      200 },
-        { "extras\\fonts\\small_i.msk",         g_sprSmallI,      100 },
-        { "extras\\fonts\\small_o.msk",         g_sprSmallO,      100 },
-        { "extras\\fonts\\medium_i.msk",        g_sprMediumI,     100 },
-        { "extras\\fonts\\medium_o.msk",        g_sprMediumO,     100 },
-        { "extras\\fonts\\big_i.msk",           g_sprBigI,        100 },
-        { "extras\\fonts\\big_o.msk",           g_sprBigO,        100 },
-        { "extras\\fonts\\msg_i.msk",           g_sprMsgI,        100 },
-        { "extras\\fonts\\msg_o.msk",           g_sprMsgO,        100 },
-        { "extras\\fonts\\font02_dark",         g_sprFont02Dark,  100 },
-        { "extras\\fonts\\font02_light",        g_sprFont02Light, 100 },
-        { "extras\\fonts\\font_msg2",           g_sprFontMsg2,    100 },
-        { "extras\\fonts\\font_briefing_small", g_sprBriefS,      100 },
-        { "extras\\fonts\\font_briefing_big",   g_sprBriefB,      100 },
+        { "extras/fonts/small_i.msk",         g_sprSmallI,      100 },
+        { "extras/fonts/small_o.msk",         g_sprSmallO,      100 },
+        { "extras/fonts/medium_i.msk",        g_sprMediumI,     100 },
+        { "extras/fonts/medium_o.msk",        g_sprMediumO,     100 },
+        { "extras/fonts/big_i.msk",           g_sprBigI,        100 },
+        { "extras/fonts/big_o.msk",           g_sprBigO,        100 },
+        { "extras/fonts/msg_i.msk",           g_sprMsgI,        100 },
+        { "extras/fonts/msg_o.msk",           g_sprMsgO,        100 },
+        { "extras/fonts/font02_dark",         g_sprFont02Dark,  100 },
+        { "extras/fonts/font02_light",        g_sprFont02Light, 100 },
+        { "extras/fonts/font_msg2",           g_sprFontMsg2,    100 },
+        { "extras/fonts/font_briefing_small", g_sprBriefS,      100 },
+        { "extras/fonts/font_briefing_big",   g_sprBriefB,      100 },
     };
     for (const auto& s : kSets)
         if (!LoadPs6(s.name, s.frames, s.max)) return false;
     return true;
 }
 
-static void CreateGdiFonts()
+static void CreateFonts()
 {
-    static const struct { HFONT* font; int h; int weight; const char* face; } kFonts[] = {
-        { &g_hFontCourier16,  16, FW_NORMAL, "Courier New CE" },
-        { &g_hFontCourier14,  14, FW_NORMAL, "Courier New CE" },
-        { &g_hFontArial12,    12, FW_NORMAL, "Arial CE" },
-        { &g_hFontCourier12,  12, FW_NORMAL, "Courier New CE" },
-        { &g_hFontSans15,     15, FW_NORMAL, "MS Sans Serif" },
-        { &g_hFontSans15Bold, 15, FW_BOLD,   "MS Sans Serif" },
+    static const struct { SowFont** font; int h; bool bold; const char* face; } kFonts[] = {
+        { &g_hFontCourier16,  16, false, "Courier New CE" },
+        { &g_hFontCourier14,  14, false, "Courier New CE" },
+        { &g_hFontArial12,    12, false, "Arial CE" },
+        { &g_hFontCourier12,  12, false, "Courier New CE" },
+        { &g_hFontSans15,     15, false, "MS Sans Serif" },
+        { &g_hFontSans15Bold, 15, true,  "MS Sans Serif" },
     };
     for (const auto& f : kFonts)
-        *f.font = CreateFontA(f.h, 0, 0, 0, f.weight, 0, 0, 0, EASTEUROPE_CHARSET, 0, 0, 3, 2, f.face);
+        *f.font = Font_Create(f.h, f.bold, f.face, false);   // original: NONANTIALIASED_QUALITY
 }
 
 bool CGameFrame::Init()
 {
     if (!m_window) return FatalError(std::string("Cannot create the game window: ") + SDL_GetError());
     if (!InitCore()) return false;
-#ifdef _WIN32
-    if (FAILED(CoInitialize(NULL))) return FatalError("Cannot initialize COM library");
-#endif
 
     ApplyDisplay();
     if (!UpdateRenderSize()) return false;
     Gfx::SetAdapter(IniGetString(SowIniPath(), "Display", "Gpu").c_str());   // chosen in the launcher
-    Gfx::Init(m_hWnd);                               // GDI present when it fails
+    Gfx::Init(m_window);                             // SDL window surface present when it fails
     ResetFrameEvent();
 
     if (!LoadSpriteFonts()) return false;
-    CreateGdiFonts();
+    CreateFonts();
 
     SDL_RaiseWindow(m_window);
     g_Sound.Init();                                  // not fatal
@@ -165,19 +161,13 @@ void CGameFrame::Shutdown()
     free(g_pScreenBuf1); g_pScreenBuf1 = NULL;
     free(g_pScreenBuf2); g_pScreenBuf2 = NULL;
 
-    for (HFONT* f : { &g_hFontCourier16, &g_hFontCourier14, &g_hFontArial12,
+    for (SowFont** f : { &g_hFontCourier16, &g_hFontCourier14, &g_hFontArial12,
                       &g_hFontCourier12, &g_hFontSans15, &g_hFontSans15Bold })
-        if (*f) { DeleteObject(*f); *f = NULL; }
-#ifdef _WIN32
-    CoUninitialize();
-#endif
+        Font_Free(*f);
     if (m_window) {
         SDL_StopTextInput(m_window);
         SDL_DestroyWindow(m_window);
         m_window = NULL;
-#ifdef _WIN32
-        m_hWnd = NULL;
-#endif
     }
 }
 
@@ -528,7 +518,7 @@ bool CGameFrame::Tick()
     return true;
 }
 
-// GPU path: queued draws, or the CPU back buffer as one layer. GDI is the fallback.
+// GPU path: queued draws, or the CPU back buffer as one layer. The SDL window surface is the fallback.
 void CGameFrame::Present()
 {
     if (!g_pBackBuffer || !m_window) return;
@@ -536,23 +526,18 @@ void CGameFrame::Present()
     SDL_GetWindowSizeInPixels(m_window, &cw, &ch);
     RECT cl = { 0, 0, cw, ch }, dst;
     GetPresentRect(cw, ch, dst);
-#ifdef _WIN32
-    GdiFlush();                                      // GDI text in the DIB must land first
     if (Gfx::Ready()) {
         if (!Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);
-        if (Gfx::Present(cl, dst, g_screenW, g_screenH, Gfx::SyncIntervalFor60(m_hWnd))) return;
+        if (Gfx::Present(cl, dst, g_screenW, g_screenH, Gfx::SyncIntervalFor60(m_window))) return;
     }
-    HDC src;
-    if (!g_pBackBuffer->GetDC(&src)) return;
-    HDC dc = ::GetDC(m_hWnd);
-    if (!EqualRect(&dst, &cl)) {                               // letterbox bars
-        ::ExcludeClipRect(dc, dst.left, dst.top, dst.right, dst.bottom);
-        ::FillRect(dc, &cl, (HBRUSH)::GetStockObject(BLACK_BRUSH));
-        ::SelectClipRgn(dc, NULL);
-    }
-    ::SetStretchBltMode(dc, COLORONCOLOR);
-    ::StretchBlt(dc, dst.left, dst.top, (dst.right - dst.left), (dst.bottom - dst.top), src, 0, 0, g_screenW, g_screenH, SRCCOPY);
-    ::ReleaseDC(m_hWnd, dc);
-    g_pBackBuffer->ReleaseDC(src);
-#endif
+    SDL_Surface* win = SDL_GetWindowSurface(m_window);
+    if (!win) return;
+    SDL_Surface* src = SDL_CreateSurfaceFrom(g_pBackBuffer->Width(), g_pBackBuffer->Height(), SDL_PIXELFORMAT_RGB565,
+                                             g_pBackBuffer->Bits(), g_pBackBuffer->Pitch());
+    if (!src) return;
+    SDL_FillSurfaceRect(win, NULL, SDL_MapSurfaceRGB(win, 0, 0, 0));   // letterbox bars
+    const SDL_Rect d = { (int)dst.left, (int)dst.top, (int)(dst.right - dst.left), (int)(dst.bottom - dst.top) };
+    SDL_BlitSurfaceScaled(src, NULL, win, &d, SDL_SCALEMODE_NEAREST);
+    SDL_DestroySurface(src);
+    SDL_UpdateWindowSurface(m_window);
 }

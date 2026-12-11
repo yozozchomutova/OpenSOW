@@ -1,6 +1,8 @@
 // BinJson.cpp - binary JSON serialization.
 #include "BinJson.h"
+#include "Platform.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace
@@ -39,7 +41,7 @@ void EscapeText(std::string& out, const std::string& s)
         case '\r': out += "\\r"; break;
         case '\t': out += "\\t"; break;
         default:
-            if ((unsigned char)c < 0x20) { char buf[8]; sprintf_s(buf, "\\u%04x", c); out += buf; }
+            if ((unsigned char)c < 0x20) { char buf[8]; snprintf(buf, sizeof buf, "\\u%04x", c); out += buf; }
             else out += c;
         }
     }
@@ -272,7 +274,7 @@ bool BinJson::SaveFile(const char* path) const
     std::vector<uint8_t> buf;
     Serialize(buf);
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "wb") != 0 || !f) return false;
+    if (!(f = SowFopen(path, "wb"))) return false;
     bool ok = fwrite(buf.data(), 1, buf.size(), f) == buf.size();
     fclose(f);
     return ok;
@@ -281,7 +283,7 @@ bool BinJson::SaveFile(const char* path) const
 bool BinJson::LoadFile(const char* path)
 {
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") != 0 || !f) return false;
+    if (!(f = SowFopen(path, "rb"))) return false;
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -290,6 +292,143 @@ bool BinJson::LoadFile(const char* path)
     bool ok = fread(buf.data(), 1, buf.size(), f) == buf.size();
     fclose(f);
     return ok && Deserialize(buf.data(), buf.size());
+}
+
+// ---- text JSON parser ----
+namespace
+{
+struct TextParser
+{
+    const char* p;
+    const char* end;
+
+    void Skip() { while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p; }
+    bool Eat(char c) { Skip(); if (p < end && *p == c) { ++p; return true; } return false; }
+
+    static void PutUtf8(std::string& s, unsigned cp)
+    {
+        if (cp < 0x80) s += (char)cp;
+        else if (cp < 0x800) { s += (char)(0xC0 | (cp >> 6)); s += (char)(0x80 | (cp & 0x3F)); }
+        else if (cp < 0x10000) { s += (char)(0xE0 | (cp >> 12)); s += (char)(0x80 | ((cp >> 6) & 0x3F)); s += (char)(0x80 | (cp & 0x3F)); }
+        else { s += (char)(0xF0 | (cp >> 18)); s += (char)(0x80 | ((cp >> 12) & 0x3F)); s += (char)(0x80 | ((cp >> 6) & 0x3F)); s += (char)(0x80 | (cp & 0x3F)); }
+    }
+
+    bool Hex4(unsigned& v)
+    {
+        if (end - p < 4) return false;
+        v = 0;
+        for (int i = 0; i < 4; ++i, ++p) {
+            const char c = *p;
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= c - '0';
+            else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+            else return false;
+        }
+        return true;
+    }
+
+    bool String(std::string& s)
+    {
+        if (!Eat('"')) return false;
+        s.clear();
+        while (p < end && *p != '"') {
+            char c = *p++;
+            if (c != '\\') { s += c; continue; }
+            if (p >= end) return false;
+            switch (c = *p++) {
+            case '"': case '\\': case '/': s += c; break;
+            case 'b': s += '\b'; break;
+            case 'f': s += '\f'; break;
+            case 'n': s += '\n'; break;
+            case 'r': s += '\r'; break;
+            case 't': s += '\t'; break;
+            case 'u': {
+                unsigned cp;
+                if (!Hex4(cp)) return false;
+                if (cp >= 0xD800 && cp < 0xDC00 && end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+                    p += 2;
+                    unsigned lo;
+                    if (!Hex4(lo)) return false;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                }
+                PutUtf8(s, cp);
+                break;
+            }
+            default: return false;
+            }
+        }
+        return Eat('"');
+    }
+
+    bool Word(const char* w)
+    {
+        const size_t n = strlen(w);
+        if ((size_t)(end - p) < n || strncmp(p, w, n) != 0) return false;
+        p += n;
+        return true;
+    }
+
+    bool Value(BinJson& v, int depth)
+    {
+        if (depth > kMaxDepth) return false;
+        Skip();
+        if (p >= end) return false;
+        if (*p == '"') { std::string s; if (!String(s)) return false; v = BinJson(s); return true; }
+        if (*p == '{') {
+            ++p;
+            v = BinJson::MakeObject();
+            if (Eat('}')) return true;
+            do {
+                std::string key;
+                if (!String(key) || !Eat(':')) return false;
+                BinJson item;
+                if (!Value(item, depth + 1)) return false;
+                v.Set(key, item);
+            } while (Eat(','));
+            return Eat('}');
+        }
+        if (*p == '[') {
+            ++p;
+            v = BinJson::MakeArray();
+            if (Eat(']')) return true;
+            do {
+                BinJson item;
+                if (!Value(item, depth + 1)) return false;
+                v.Push(item);
+            } while (Eat(','));
+            return Eat(']');
+        }
+        if (Word("true"))  { v = BinJson(true); return true; }
+        if (Word("false")) { v = BinJson(false); return true; }
+        if (Word("null"))  { v = BinJson(); return true; }
+        // number
+        const char* s = p;
+        bool real = false;
+        if (p < end && (*p == '-' || *p == '+')) ++p;
+        while (p < end && ((*p >= '0' && *p <= '9') || *p == '.' || *p == 'e' || *p == 'E' || *p == '-' || *p == '+')) {
+            if (*p == '.' || *p == 'e' || *p == 'E') real = true;
+            ++p;
+        }
+        if (p == s) return false;
+        const std::string num(s, p);
+        if (real) v = BinJson(strtod(num.c_str(), nullptr));
+        else v = BinJson((int64_t)strtoll(num.c_str(), nullptr, 10));
+        return true;
+    }
+};
+}
+
+bool BinJson::FromText(const std::string& text)
+{
+    TextParser tp{ text.data(), text.data() + text.size() };
+    if (text.size() >= 3 && (uint8_t)text[0] == 0xEF && (uint8_t)text[1] == 0xBB && (uint8_t)text[2] == 0xBF) tp.p += 3;   // UTF-8 BOM
+    BinJson v;
+    if (!tp.Value(v, 0)) return false;
+    tp.Skip();
+    if (tp.p != tp.end) return false;
+    *this = v;
+    return true;
 }
 
 std::string BinJson::ToText(int indent) const
@@ -311,10 +450,10 @@ void BinJson::WriteText(std::string& out, int indent, int level) const
     case Null:   out += "null"; break;
     case False:  out += "false"; break;
     case True:   out += "true"; break;
-    case Int:    sprintf_s(buf, "%lld", (long long)m_int); out += buf; break;
-    case Float:  sprintf_s(buf, "%.17g", m_float); out += buf; break;
+    case Int:    snprintf(buf, sizeof buf, "%lld", (long long)m_int); out += buf; break;
+    case Float:  snprintf(buf, sizeof buf, "%.17g", m_float); out += buf; break;
     case String: EscapeText(out, m_str); break;
-    case Binary: sprintf_s(buf, "{\"$bin\": %zu}", m_bin.size()); out += buf; break;
+    case Binary: snprintf(buf, sizeof buf, "{\"$bin\": %zu}", m_bin.size()); out += buf; break;
     case Array:
         if (m_arr.empty()) { out += "[]"; break; }
         out += "["; out += nl;

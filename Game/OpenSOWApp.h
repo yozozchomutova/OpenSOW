@@ -14,10 +14,6 @@ public:
     CGameFrame* GetGameFrame();
     bool  RecheckAssets();                           // after "Build assets"
 
-#ifdef _WIN32
-    HICON LoadIcon(UINT id) const { return ::LoadIconA(m_hInstance, MAKEINTRESOURCEA(id)); }
-    HINSTANCE m_hInstance    = GetModuleHandleA(NULL);   // resources (launcher)
-#endif
     int       m_argc         = 0;
     char**    m_argv         = NULL;
     CGameFrame* m_pMainWnd   = NULL;

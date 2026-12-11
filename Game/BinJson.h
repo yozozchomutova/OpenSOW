@@ -88,6 +88,8 @@ public:
 
     // Human readable JSON (debug / modding dumps). Binary blobs become {"$bin": size}.
     std::string ToText(int indent = 2) const;
+    // Parses JSON text (dataset.json, datasetsSave.json...). False on a syntax error.
+    bool FromText(const std::string& text);
 
 private:
     void WriteValue(std::vector<uint8_t>& out) const;

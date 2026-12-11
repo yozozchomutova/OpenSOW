@@ -1,6 +1,6 @@
 // Options.h – the Options screen ("MOŽNOSTI"), game states 19 (from the main
-// menu) and 14 (from the game). State handler 0x00429FB0 drives the object
-// g_Options at 0x007284F8.
+// menu) and 14 (from the game). State handler drives the object
+// g_Options.
 #pragma once
 #include "SowCommon.h"
 #include "UiButton.h"

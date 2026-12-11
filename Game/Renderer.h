@@ -1,4 +1,4 @@
-// Renderer.h - Direct3D 11 2D renderer: textured quads in game screen coordinates.
+// Renderer.h - Vulkan 2D renderer: textured quads in game screen coordinates.
 // States not ported yet draw on the CPU; their back buffer is drawn as one full-screen layer.
 // Sprite blitters (Sprites.h, SpriteFont.h) given Gfx::Screen as target draw here instead.
 #pragma once
@@ -27,13 +27,13 @@ struct Texture;
 // Device
 std::vector<std::string> Adapters();                 // hardware GPUs, high performance first
 void SetAdapter(const char* name);                   // before Init; empty = high performance GPU
-bool Init(HWND hwnd);
+bool Init(SDL_Window* window);
 void Shutdown();
 bool Ready();
 bool LastVsynced();                                  // last Present waited for vblank
-int  SyncIntervalFor60(HWND hwnd);                   // 1 at 60 Hz, 2 at 120 Hz..., 0 otherwise
+int  SyncIntervalFor60(SDL_Window* window);                   // 1 at 60 Hz, 2 at 120 Hz..., 0 otherwise
 
-// Textures (invalid after a device reset: check IsValid and recreate)
+// Textures (invalid after a device loss: check IsValid and recreate)
 Texture* CreateTexture(const SowSurface* src);
 Texture* CreateTexture565(const WORD* px, int w, int h, int pitchBytes);
 Texture* CreateTextureBGRA(const DWORD* px, int w, int h);
@@ -65,11 +65,11 @@ void BeginOverlay();
 // Copy of the last presented scene, without the overlay; null when there is none
 Texture* CaptureScene();
 
-// GDI-rasterised text, cached
-SIZE TextSize(const char* text, HFONT font, int charExtra = 0);
-SIZE TextSizeW(const wchar_t* text, HFONT font, int charExtra = 0);
-void TextAt(int x, int y, const char* text, HFONT font, Color c);   // top-left, like TextOut
-void TextAtW(int x, int y, const wchar_t* text, HFONT font, Color c);
+// TrueType text (Font.h), cached as textures
+SIZE TextSize(const char* text, SowFont* font, int charExtra = 0);
+SIZE TextSizeW(const wchar_t* text, SowFont* font, int charExtra = 0);
+void TextAt(int x, int y, const char* text, SowFont* font, Color c);   // top-left, like TextOut
+void TextAtW(int x, int y, const wchar_t* text, SowFont* font, Color c);
 // align: DT_LEFT / DT_CENTER / DT_RIGHT (+ DT_END_ELLIPSIS), centred vertically
 void Text(const char* text, const RECT& r, int fontH, COLORREF color, UINT align = DT_CENTER,
           float alpha = 1.f, int charExtra = 0);

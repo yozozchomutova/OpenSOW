@@ -42,7 +42,7 @@ static int  s_hovered = -1;                            // land under the mouse (
 static bool s_initRed = false;                         // see Init / DrawStaticLands
 static int LayoutX() { return g_screenW / 2 - LAYOUT_W / 2; }   // origin of the centred frame
 static int LayoutY() { return g_screenH / 2 - LAYOUT_H / 2; }
-static void OpenCornerVideo() { g_Video.Open("data\\levels\\mB.sgv", LayoutX() + 0x20, LayoutY() + 1); }
+static void OpenCornerVideo() { g_Video.Open("data/levels/mB.sgv", LayoutX() + 0x20, LayoutY() + 1); }
 
 // lands_buttons.tsp frames
 enum { BTN_START = 0, BTN_BACK = 1, BTN_START_LIT = 2, BTN_BACK_LIT = 3 };
@@ -53,7 +53,7 @@ enum { SND_LOCATION = 0x29, SND_TYPE = 0x2A, SND_TYPE02 = 0x2B, SND_RECT01 = 0x2
 
 static const int NUM_LANDS = 22;
 
-// The 22 land texts: title, coordinates, briefing, goal (0x00438690, jump table 0x00438CD0)
+// The 22 land texts: title, coordinates, briefing, goal
 struct LandText { const char* title; const char* coords; const char* text; const char* goal; };
 static const LandText kLandText[NUM_LANDS] = {
 #include "BriefingTexts.inc"
@@ -62,7 +62,7 @@ static const char kNoData[] = "Data nejsou k dispozici";   // ("data not availab
 
 // ---------------------------------------------------------------------------
 //  Input helpers. The original reads the profile key table (+0x64), where 1 means
-//  "pressed this frame" (0 up, 2 held, 3 released, filled by 0x004123F0).
+//  "pressed this frame" (0 up, 2 held, 3 released, filled).
 //  The reconstruction only has raw DirectInput states, so edges are computed here.
 // ---------------------------------------------------------------------------
 static BYTE s_prevKeys[256];
@@ -126,9 +126,6 @@ static void DrawTitle(const char* title, const char* coords, SIZE* szTitle, SIZE
 static void WordWrap(const std::string& text, int* starts, int* ends, int maxWidth)
 {
     setlocale(LC_CTYPE, "czech");
-    HDC dc = GetDC(NULL);
-    HGDIOBJ old = SelectObject(dc, g_hFontCourier16);
-    SetBkMode(dc, TRANSPARENT);
 
     std::string line, fit;                             // line being built / last part that fitted
     int state = 1, start = 0, k = 0;
@@ -140,8 +137,7 @@ static void WordWrap(const std::string& text, int* starts, int* ends, int maxWid
             if (ch != ' ' && !last)
                 line += ch;
             else {
-                SIZE sz = {};
-                GetTextExtentPoint32A(dc, line.c_str(), (int)line.size(), &sz);
+                const SIZE sz = Font_TextSize(g_hFontCourier16, line.c_str());
                 if (sz.cx < maxWidth) {
                     fit = line;
                     line += ' ';
@@ -164,8 +160,6 @@ static void WordWrap(const std::string& text, int* starts, int* ends, int maxWid
             }
         }
     }
-    SelectObject(dc, old);                             // NOT original (it leaves the font selected)
-    ReleaseDC(NULL, dc);
     setlocale(LC_CTYPE, "C");
 }
 
@@ -186,7 +180,7 @@ bool Briefing_StateHandler(int mode)
         }
         if (mode != CBriefing::MODE_NEW) g_Map.m_dirty = 1;   // = g_Map +0xB4
     }
-    // 0x0041FCE0(&0x007290D0) + profile.UpdateCursor (0x004123F0): CGameFrame::UpdateMouse
+    // profile.UpdateCursor: CGameFrame::UpdateMouse
     UpdateKeyEdges();
     s_gameClock += g_ticks;
     return g_Briefing.Tick();
@@ -202,7 +196,7 @@ bool CBriefing::Init(int mode)
         m_inGame = false;
         ResetFrameEvent();
         g_Sound.PlayMusic(Random(2) ? "brief.wav" : "brief2.wav");
-        g_Video.Open("data\\levels\\mA.sgv", 0, 0);    // full-screen intro
+        g_Video.Open("data/levels/mA.sgv", 0, 0);    // full-screen intro
         m_phase = PH_INTRO;
         m_time = 0;
         memset(&m_sndLocation, 0, 10);                 // +0x375 .. +0x37E
@@ -228,12 +222,12 @@ bool CBriefing::Init(int mode)
 
     int w, h;                                          // results not checked by the original
     if (!g_pBriefingPic)
-        g_pBriefingPic = LoadSrfToSurface("data\\pictures\\briefing.srf", &w, &h);
-    LoadTsp("sprites2\\menu\\briefing",      g_brief,        50, &g_briefData);
-    LoadTsp("sprites2\\menu\\lands_blue",    g_landsBlue,    30, &g_landsBlueData);
-    LoadTsp("sprites2\\menu\\lands_red",     g_landsRed,     30, &g_landsRedData);
-    LoadTsp("sprites2\\menu\\lands_points",  g_landsPoints,  30, &g_landsPointsData);
-    LoadTsp("sprites2\\menu\\lands_buttons", g_landsButtons, 20, &g_landsButtonsData);
+        g_pBriefingPic = LoadSrfToSurface("data/pictures/briefing.srf", &w, &h);
+    LoadTsp("sprites2/menu/briefing",      g_brief,        50, &g_briefData);
+    LoadTsp("sprites2/menu/lands_blue",    g_landsBlue,    30, &g_landsBlueData);
+    LoadTsp("sprites2/menu/lands_red",     g_landsRed,     30, &g_landsRedData);
+    LoadTsp("sprites2/menu/lands_points",  g_landsPoints,  30, &g_landsPointsData);
+    LoadTsp("sprites2/menu/lands_buttons", g_landsButtons, 20, &g_landsButtonsData);
 
     SetLand(g_curLand);
 
@@ -292,7 +286,7 @@ void CBriefing::SetLand(int land)
 
     // the goal box sits at the bottom (y 467), the text box ends above it
     m_goalRect = m_textRect;
-    // the original compares the land being played (0x00424DE0), not `land`
+    // the original compares the land being played, not `land`
     m_textRect.bottom = (g_curLand == 3 ? 0x1C4 : 0x1B5) - goalH;
     m_goalCX = (m_goalRect.right + m_goalRect.left) / 2;
     m_goalRect.top = 0x1D3 - goalH;
@@ -315,7 +309,7 @@ bool CBriefing::Tick()
     if (((g_mouse.clicked && m_timer > 60) || KeyHit(DIK_ESCAPE)) && m_phase == PH_INTRO)
         m_phase = PH_FLASH;
 
-    switch (m_phase) {                                 // jump table 0x004390F8
+    switch (m_phase) {
     case PH_INTRO:
         if (!g_Video.Update())
             m_phase = PH_FLASH;
@@ -408,7 +402,7 @@ void CBriefing::TypeSound(int kind)
 // ===========================================================================
 // CBriefing::MapScreen – pick a land on the world map
 // ===========================================================================
-// NOT original as a separate function: the land part of 0x00439110 (hover / blink),
+// NOT original as a separate function: the land part of (hover / blink)
 // drawn 1:1 centred before the UI.
 void CBriefing::MapLayer()
 {
@@ -635,7 +629,7 @@ bool CBriefing::BriefingScreen()
 }
 
 // One wrapped line of the briefing/goal text, typed 2 ticks per character
-// (inlined twice in 0x00439750). Returns false when the budget ran out.
+// (inlined twice). Returns false when the budget ran out.
 bool CBriefing::DrawTypedLine(const std::string& text, int start, int end, int x, int y)
 {
     if (start < 0 || start >= (int)text.size() || end <= start) return false;
@@ -656,7 +650,7 @@ bool CBriefing::DrawTypedLine(const std::string& text, int start, int end, int x
 }
 
 // ===========================================================================
-//  CPlayerConfig – savegame\player.cfg (317 bytes, written through a CArchive)
+//  CPlayerConfig – campaignSave.cfg (317 bytes, written through a CArchive)
 //    WORD  1, WORD 0x1D6C
 //    79    random bytes
 //    20    random bytes + 1 byte so that the 21 bytes sum to 0xAC (mod 256)
@@ -712,21 +706,21 @@ bool CPlayerConfig::Serialize(BYTE* buf, bool storing)
 void CPlayerConfig::Load()
 {
     std::vector<BYTE> data;
-    if (!ReadFileBytes(SowSaveGameDir() + "player.cfg", data)) {   // NOT original: OpenSOWData\SaveGame
+    if (!ReadFileBytes(SowCampaignSavePath(), data)) {   // NOT original: campaignSave.cfg
         SetDefaults();                                 // no file: defaults, and create it
         Save();
         return;
     }
     if (data.size() >= FILE_SIZE && Serialize(data.data(), false)) return;
     // the original reports the archive error and falls through to the defaults
-    FatalError("Cannot load player config.\nCause: bad file");   // 0x004A7720 + 0x0049FB24
+    FatalError("Cannot load player config.\nCause: bad file");
     SetDefaults();
     Save();
 }
 
 void CPlayerConfig::Save()
 {
-    const std::string path = SowSaveGameDir() + "player.cfg";   // NOT original: OpenSOWData\SaveGame (created there)
+    const std::string path = SowCampaignSavePath();   // NOT original: campaignSave.cfg
     BYTE buf[FILE_SIZE];
     Serialize(buf, true);
     if (!WriteFileBytes(path, buf, sizeof buf))

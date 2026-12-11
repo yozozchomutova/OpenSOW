@@ -21,7 +21,7 @@ static bool SameName(const std::string& a, const char* b) { return !SDL_strcasec
 static std::vector<std::string> ReadLines(const std::string& file)
 {
     std::vector<std::string> lines;
-    FILE* f = fopen(SowNativePath(file).c_str(), "rb");
+    FILE* f = SowFopen(file, "rb");
     if (!f) return lines;
     std::string cur;
     for (int c; (c = fgetc(f)) != EOF;) {
@@ -101,7 +101,7 @@ bool IniSetString(const std::string& file, const char* section, const char* key,
             lines.push_back(entry);
         } else lines.insert(lines.begin() + lastInSec + 1, entry);
     }
-    FILE* f = fopen(SowNativePath(file).c_str(), "wb");
+    FILE* f = SowFopen(file, "wb");
     if (!f) return false;
     for (const std::string& l : lines) fprintf(f, "%s\r\n", l.c_str());
     return fclose(f) == 0;

@@ -75,6 +75,30 @@ void DrawLineAdd(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitc
 // (565) / (555)  saturating per-channel add
 WORD AddColor16(WORD a, WORD b);
 
+// Screen-space primitives, clipped; a null dst draws on the GPU
+void PutPixel16(int x, int y, WORD color, WORD* dst, int pitch);
+void FillRect16(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitch);   // [x0,x1) x [y0,y1)
+void AddRect16(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitch);    // saturating add
+
+// The in-game draw target: the GPU (bits null) when it renders, else the locked back buffer
+struct ScreenLock
+{
+    WORD* bits = nullptr;
+    int pitch = 0;
+    bool ok = false;
+    ScreenLock();
+    ~ScreenLock();
+    ScreenLock(const ScreenLock&) = delete;
+    ScreenLock& operator=(const ScreenLock&) = delete;
+private:
+    bool m_locked = false;
+};
+class SowSurface;
+// The back buffer, or null when the GPU renders (Font_TextOut / Font_DrawText take null as the GPU)
+SowSurface* ScreenSurface();
+void ScreenLine(int x0, int y0, int x1, int y1, WORD color, int width = 1);
+void ScreenFrame(const RECT& r, WORD color);
+
 // health-bar rasterizer. `scale` is 16 for mobile units
 // 20 for airborne units, and the building's +0x78 value for structures.
 void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,

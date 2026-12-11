@@ -3,7 +3,11 @@
 #include "LevelEditor.h"
 #include "SowLevel.h"
 #include "TextUi.h"
+#include "Building.h"
+#include "Unit.h"
+#include "JpegLoader.h"
 #include <algorithm>
+#include <climits>
 
 using namespace UiStyle;
 
@@ -62,17 +66,119 @@ int IndexOf(const std::vector<int>& ids, int id)
     return -1;
 }
 
+// Sprite frame scaled onto the map, hotspot at level pixel (x, y); false if not loaded
+bool DrawLevelSprite(const EditorMapView& v, SowFrame f, int x, int y, Gfx::Color tint)
+{
+    if (!f) return false;
+    Gfx::Texture* t = Gfx::SpriteTexture(f);
+    if (!t) return false;
+    const SowFrameHeader* h = (const SowFrameHeader*)f;
+    const float l = (float)(x - h->hotX), top = (float)(y - h->hotY);
+    Gfx::Draw(t, RECT{ v.ToScreenX(l), v.ToScreenY(top), v.ToScreenX(l + Gfx::Width(t)), v.ToScreenY(top + Gfx::Height(t)) },
+              nullptr, tint);
+    return true;
+}
+
+// Sprite icon of a type scaled to fit box; false if no sprite loaded
+bool DrawTypeIcon(int type, int team, const RECT& box)
+{
+    struct Part { SowFrame f; int x, y; };
+    Part parts[3];
+    int n = 0, ox = 0, oy = 0, dy = 0;
+    if (SowFrame f = BuildingPreviewSprite(type, team, &ox, &oy)) parts[n++] = { f, ox, oy };
+    const int unitType = EditorIsBuilding(type) ? SentryTurretType(type, &dy) : type;
+    UnitPreview p;
+    if (unitType && GetUnitPreview(unitType, team, p)) {
+        if (p.body) parts[n++] = { p.body, 16, dy * kEditorTilePx + 16 + p.bodyOffY };
+        if (p.gun)  parts[n++] = { p.gun,  16, dy * kEditorTilePx + 16 + p.gunOffY };
+    }
+    // bounds of all parts in level pixels
+    int l = INT_MAX, t = INT_MAX, r = INT_MIN, b = INT_MIN, drawn = 0;
+    Gfx::Texture* tex[3] = {};
+    for (int i = 0; i < n; ++i) {
+        tex[i] = Gfx::SpriteTexture(parts[i].f);
+        if (!tex[i]) continue;
+        const SowFrameHeader* h = (const SowFrameHeader*)parts[i].f;
+        parts[i].x -= h->hotX;
+        parts[i].y -= h->hotY;
+        l = min(l, parts[i].x); t = min(t, parts[i].y);
+        r = max(r, parts[i].x + Gfx::Width(tex[i])); b = max(b, parts[i].y + Gfx::Height(tex[i]));
+        ++drawn;
+    }
+    if (!drawn || r <= l || b <= t) return false;
+    const float s = min((float)(box.right - box.left) / (r - l), (float)(box.bottom - box.top) / (b - t));
+    const float cx = (box.left + box.right) / 2.f - (r - l) * s / 2.f, cy = (box.top + box.bottom) / 2.f - (b - t) * s / 2.f;
+    for (int i = 0; i < n; ++i) {
+        if (!tex[i]) continue;
+        const float x0 = cx + (parts[i].x - l) * s, y0 = cy + (parts[i].y - t) * s;
+        Gfx::Draw(tex[i], RECT{ (int)x0, (int)y0, (int)(x0 + Gfx::Width(tex[i]) * s), (int)(y0 + Gfx::Height(tex[i]) * s) });
+    }
+    return true;
+}
+
+// Building / sentry turret / unit sprites of a type placed at tile (x, y); false if none drawn
+bool DrawTypeSprites(const EditorMapView& v, int type, int team, int x, int y, Gfx::Color tint)
+{
+    bool drawn = false;
+    int ox = 0, oy = 0, dy = 0;
+    if (SowFrame f = BuildingPreviewSprite(type, team, &ox, &oy))
+        drawn |= DrawLevelSprite(v, f, x * kEditorTilePx + ox, y * kEditorTilePx + oy, tint);
+    const int unitType = EditorIsBuilding(type) ? SentryTurretType(type, &dy) : type;
+    UnitPreview p;
+    if (unitType && GetUnitPreview(unitType, team, p)) {
+        const int cx = x * kEditorTilePx + 16, cy = (y + dy) * kEditorTilePx + 16;
+        drawn |= DrawLevelSprite(v, p.body, cx, cy + p.bodyOffY, tint);
+        drawn |= DrawLevelSprite(v, p.gun, cx, cy + p.gunOffY, tint);
+    }
+    return drawn;
+}
+
+// Footprint cells filled, bounding box outlined, optional short name
+void DrawFootprint(const EditorMapView& v, int type, int x, int y, Gfx::Color fill, Gfx::Color edge, bool label)
+{
+    const EditorFootprint f = EditorUnitFootprint(type);
+    for (int dy = 0; dy < f.h; ++dy)
+        for (int dx = 0; dx < f.w; ++dx)
+            if (f.Covers(dx, dy)) Gfx::Fill(v.TileRect(x + dx, y + dy), fill);
+    const RECT a = v.TileRect(x, y), b = v.TileRect(x + f.w - 1, y + f.h - 1);
+    const RECT r = { a.left, a.top, b.right, b.bottom };
+    Outline(r, edge);
+    const int tilePx = (int)(v.zoom * kEditorTilePx);
+    if (label && tilePx * f.w >= 24)
+        Gfx::Text(SowTypeName(type).substr(0, f.w > 1 ? 12 : 4).c_str(), r, min(14, tilePx / 2),
+                  RGB(255, 255, 255), DT_CENTER | DT_END_ELLIPSIS);
+}
+
+// Gun range ring around a cell, same test as CMobileUnit target search
+static void DrawRange(const EditorMapView& v, int type, int x, int y)
+{
+    // towers fire from their turret (see CBuilding sentry spawn)
+    switch (type) {
+    case 25: type = 0x6D; break;
+    case 26: type = 0x6E; break;
+    case 27: type = 0x6F; break;
+    case 28: type = 0x70; ++y; break;
+    case 29: type = 0x71; ++y; break;
+    }
+    int rMin, rMax;
+    if (!GetUnitRange(type, rMin, rMax)) return;
+    const int minD2 = rMin * rMin, maxD2 = rMax == 1 ? 2 : rMax * rMax;
+    const Gfx::Color fill = Gfx::Rgba(230, 40, 40, 55);
+    for (int dy = -rMax; dy <= rMax; ++dy)
+        for (int dx = -rMax; dx <= rMax; ++dx) {
+            const int d2 = dx * dx + dy * dy;
+            if (d2 >= minD2 && d2 <= maxD2) Gfx::Fill(v.TileRect(x + dx, y + dy), fill);
+        }
+}
+
 // ---------------------------------------------------------------------------
 // Units: place units / buildings by category, edit production and parameters
 class CUnitsWindow : public CLevelEditorWindow
 {
 public:
-    CUnitsWindow() : CLevelEditorWindow("Unit building")
-    {
-        for (int id = 1; id <= 34; ++id) m_products.push_back(id);
-        for (int id = 40; id <= 46; ++id) m_products.push_back(id);
-        m_productNames = TypeNames(m_products, "(empty)");
-    }
+    CUnitsWindow() : CLevelEditorWindow("Unit building") {}
+
+    void OnClose() override { m_build = false; m_dragging = false; m_rDragging = false; m_confirmClear = false; }
 
 protected:
     void OnGui() override
@@ -81,51 +187,42 @@ protected:
         const auto& cats = EditorUnitCategories();
         if (m_selected >= (int)L.units.size()) m_selected = -1;
 
-        Heading("Place");
-        Label("LMB: place / select / drag   RMB: delete", Dim);
-        Choice("Team", m_team, kTeamNames);
+        if (Button(m_build ? "Build mode  (RMB: stop, RMB drag: remove)" : "Build", 0, m_build)) m_build = !m_build;
+        if (Button(m_confirmClear ? "Click again to remove all units" : "Remove all units", 0)) {
+            if (m_confirmClear) { L.units.clear(); m_selected = -1; }
+            m_confirmClear = !m_confirmClear;
+        }
+        if (!m_build) {
+            Label("LMB: select / drag   RMB: delete", Dim);
+            Heading("Selected");
+            if (m_selected < 0) { Label("Nothing selected", Dim); return; }
+            EditorUnit& u = L.units[m_selected];
+            UnitParams(u, true);
+            Space();
+            if (Button("Delete unit")) { L.units.erase(L.units.begin() + m_selected); m_selected = -1; }
+            return;
+        }
+
+        Label("LMB: place   Not on ground-blocked tiles", Dim);
         if (!cats.empty()) {
             std::vector<std::string> catNames;
             for (const auto& c : cats) catNames.push_back(c.name);
             if (Choice("Category", m_cat, catNames)) { m_type = 0; m_typeScroll = 0; }
-            ListBox(m_type, TypeNames(cats[m_cat].types), 8, m_typeScroll);
+            const std::vector<int>& types = cats[m_cat].types;
+            const int team = m_template.team;
+            ListBox(m_type, TypeNames(types), 6, m_typeScroll,
+                    [&](int i, const RECT& box) { DrawTypeIcon(types[i], team, box); }, 44);
         }
-
-        Heading("Selected");
-        if (m_selected < 0) { Label("Nothing selected", Dim); return; }
-        EditorUnit& u = L.units[m_selected];
-        const EditorFootprint f = EditorUnitFootprint(u.type);
-        int c = CategoryOf(u.type);
-        if (c >= 0) {
-            int t = IndexOf(cats[c].types, u.type);
-            if (Choice("Type", t, TypeNames(cats[c].types))) u.type = cats[c].types[t];
-        } else {
-            Label(SowTypeName(u.type).c_str());
+        const int type = PaletteType();
+        if (m_template.type != type) {                 // new type: drop products it can't make
+            const int team = m_template.team;
+            m_template = EditorUnit();
+            m_template.type = type;
+            m_template.team = team;
         }
-        char size[32];
-        snprintf(size, sizeof size, "Size: %d x %d tiles", f.w, f.h);
-        Label(size, Dim);
-        Choice("Team", u.team, kTeamNames);
-        IntField("Tile X", u.tileX, 0, max(0, L.tilesW - f.w));
-        IntField("Tile Y", u.tileY, 0, max(0, L.tilesH - f.h));
-        IntField("Health %", u.health, 1, 100, 5);
-
-        if (EditorIsBuilding(u.type)) Toggle("Shoots infiltrators", u.shootsInfiltrators);
-        if (u.type >= 100) {
-            Heading("Production");
-            for (int i = 0; i < 5; ++i) {
-                EditorProduct& p = u.production[i];
-                char label[16];
-                snprintf(label, sizeof label, "Slot %d", i + 1);
-                int idx = p.product ? IndexOf(m_products, p.product) + 1 : 0;
-                if (Choice(label, idx, m_productNames)) p.product = idx ? m_products[idx - 1] : 0;
-                if (!p.product) continue;
-                Toggle("Unlocked", p.unlocked);
-                IntField("Max upgrades", p.maxUpgrades, 0, 9);
-            }
-        }
-        Space();
-        if (Button("Delete unit")) { L.units.erase(L.units.begin() + m_selected); m_selected = -1; }
+        if (!type) return;
+        Heading("New unit parameters");
+        UnitParams(m_template, false);
     }
 
     void OnMapInput(const EditorMapView& v) override
@@ -133,25 +230,42 @@ protected:
         EditorLevel& L = g_editorLevel;
         int tx, ty;
         if (!g_mouse.down) m_dragging = false;
+
+        if (m_build) {
+            // RMB click: leave build mode; RMB drag: remove units under the cursor
+            if (g_mouse.rclicked) { m_rStartX = g_mouse.x; m_rStartY = g_mouse.y; m_rDragging = false; }
+            if (g_mouse.rdown && (abs(g_mouse.x - m_rStartX) > 4 || abs(g_mouse.y - m_rStartY) > 4)) m_rDragging = true;
+            if (m_rDragging && g_mouse.rdown && v.MouseTile(tx, ty)) {
+                const int hit = UnitAt(tx, ty);
+                if (hit >= 0) {
+                    L.units.erase(L.units.begin() + hit);
+                    if (m_selected == hit) m_selected = -1;
+                    else if (m_selected > hit) --m_selected;
+                }
+            }
+            if (g_mouse.rreleased) {
+                if (!m_rDragging) m_build = false;
+                m_rDragging = false;
+                return;
+            }
+            if (g_mouse.clicked && v.MouseTile(tx, ty) && m_template.type && Fits(m_template.type, tx, ty, -1)) {
+                EditorUnit u = m_template;
+                u.tileX = tx;
+                u.tileY = ty;
+                L.units.push_back(u);
+                m_selected = (int)L.units.size() - 1;
+            }
+            return;
+        }
+
         if (!v.MouseTile(tx, ty)) return;
         const int hit = UnitAt(tx, ty);
-
         if (g_mouse.clicked) {
+            m_selected = hit;
             if (hit >= 0) {
-                m_selected = hit;
                 m_dragging = true;
                 m_grabX = tx - L.units[hit].tileX;
                 m_grabY = ty - L.units[hit].tileY;
-            } else if (const int type = PaletteType()) {
-                if (Fits(type, tx, ty, -1)) {
-                    EditorUnit u;
-                    u.type = type;
-                    u.team = m_team;
-                    u.tileX = tx;
-                    u.tileY = ty;
-                    L.units.push_back(u);
-                    m_selected = (int)L.units.size() - 1;
-                }
             }
         } else if (m_dragging && m_selected >= 0 && m_selected < (int)L.units.size()) {
             EditorUnit& u = L.units[m_selected];
@@ -172,37 +286,74 @@ protected:
     void OnMapDraw(const EditorMapView& v) override
     {
         const EditorLevel& L = g_editorLevel;
-        for (int i = 0; i < (int)L.units.size(); ++i) {
-            const EditorUnit& u = L.units[i];
-            DrawFootprint(v, u.type, u.tileX, u.tileY, TeamColor(u.team, 190),
-                          i == m_selected ? Gfx::White : Gfx::Rgba(0, 0, 0, 200), true);
+        // units are drawn by EditorDrawUnits on every page; here only the selection
+        if (m_selected >= 0 && m_selected < (int)L.units.size()) {
+            const EditorUnit& u = L.units[m_selected];
+            DrawRange(v, u.type, u.tileX, u.tileY);
+            DrawFootprint(v, u.type, u.tileX, u.tileY, Gfx::Rgba(255, 255, 255, 50), Gfx::White, false);
         }
 
-        // placement preview: green when it fits, red when not
+        // placement preview: sprite where it fits, red footprint where not
         int tx, ty;
-        const int type = PaletteType();
-        if (type && !m_dragging && v.MouseTile(tx, ty) && UnitAt(tx, ty) < 0) {
-            const bool ok = Fits(type, tx, ty, -1);
-            DrawFootprint(v, type, tx, ty, ok ? Gfx::Rgba(80, 230, 80, 90) : Gfx::Rgba(230, 60, 60, 90),
-                          Gfx::Rgba(255, 255, 255, 120), false);
+        const int type = m_template.type;
+        if (m_build && type && v.MouseTile(tx, ty)) {
+            DrawRange(v, type, tx, ty);
+            const bool drawn = DrawTypeSprites(v, type, m_template.team, tx, ty, Gfx::Color{ 1, 1, 1, 0.6f });
+            if (!Fits(type, tx, ty, -1))
+                DrawFootprint(v, type, tx, ty, Gfx::Rgba(230, 60, 60, 110), Gfx::Rgba(255, 80, 80, 200), false);
+            else if (!drawn)
+                DrawFootprint(v, type, tx, ty, Gfx::Rgba(0, 0, 0, 0), Gfx::Rgba(255, 255, 255, 160), true);
         }
     }
 
 private:
-    static void DrawFootprint(const EditorMapView& v, int type, int x, int y, Gfx::Color fill,
-                              Gfx::Color edge, bool label)
+    // Parameters of a placed unit (showPlace) or of the build template
+    void UnitParams(EditorUnit& u, bool showPlace)
     {
-        const EditorFootprint f = EditorUnitFootprint(type);
-        for (int dy = 0; dy < f.h; ++dy)
-            for (int dx = 0; dx < f.w; ++dx)
-                if (f.Covers(dx, dy)) Gfx::Fill(v.TileRect(x + dx, y + dy), fill);
-        const RECT a = v.TileRect(x, y), b = v.TileRect(x + f.w - 1, y + f.h - 1);
-        const RECT r = { a.left, a.top, b.right, b.bottom };
-        Outline(r, edge);
-        const int tilePx = (int)(v.zoom * kEditorTilePx);
-        if (label && tilePx * f.w >= 24)
-            Gfx::Text(SowTypeName(type).substr(0, f.w > 1 ? 12 : 4).c_str(), r, min(14, tilePx / 2),
-                      RGB(255, 255, 255), DT_CENTER | DT_END_ELLIPSIS);
+        const EditorLevel& L = g_editorLevel;
+        const auto& cats = EditorUnitCategories();
+        const EditorFootprint f = EditorUnitFootprint(u.type);
+        const int c = CategoryOf(u.type);
+        if (showPlace && c >= 0) {
+            int t = IndexOf(cats[c].types, u.type);
+            if (Choice("Type", t, TypeNames(cats[c].types))) u.type = cats[c].types[t];
+        } else {
+            Label(SowTypeName(u.type).c_str());
+        }
+        char size[32];
+        snprintf(size, sizeof size, "Size: %d x %d tiles", f.w, f.h);
+        Label(size, Dim);
+        if (Choice("Team", u.team, kTeamNames)) u.health = u.team == 2 ? 49 : 100;   // neutral starts damaged
+        if (showPlace) {
+            IntField("Tile X", u.tileX, 0, max(0, L.tilesW - f.w));
+            IntField("Tile Y", u.tileY, 0, max(0, L.tilesH - f.h));
+        }
+        IntField("Health %", u.health, 1, 100, 5);
+
+        if (EditorIsBuilding(u.type)) Toggle("Shoots infiltrators", u.shootsInfiltrators);
+        if (u.type < 100) return;
+        Heading("Production");
+        const std::vector<int>& allowed = EditorBuildingProducts(u.type);
+        for (int i = 0; i < 5; ++i) {
+            EditorProduct& p = u.production[i];
+            // allowed products, plus the current one marked when not allowed (old files)
+            std::vector<int> ids = allowed;
+            std::vector<std::string> names = TypeNames(ids, "(empty)");
+            if (p.product && IndexOf(ids, p.product) < 0) {
+                ids.push_back(p.product);
+                names.push_back(SowTypeName(p.product) + " (not allowed)");
+            }
+            if (ids.empty() && !p.product) {
+                if (i == 0) Label("Produces nothing", Dim);
+                break;
+            }
+            char label[16];
+            snprintf(label, sizeof label, "Slot %d", i + 1);
+            int idx = p.product ? IndexOf(ids, p.product) + 1 : 0;
+            if (Choice(label, idx, names)) p.product = idx ? ids[idx - 1] : 0;
+            if (!p.product) continue;
+            Toggle("Unlocked", p.unlocked);
+        }
     }
 
     int PaletteType() const
@@ -230,7 +381,7 @@ private:
         return -1;
     }
 
-    // footprint inside the map and over no other unit (ignore = unit index to skip)
+    // footprint inside the map, on ground tiles and over no other unit (ignore = unit index to skip)
     static bool Fits(int type, int x, int y, int ignore)
     {
         const EditorLevel& L = g_editorLevel;
@@ -239,15 +390,17 @@ private:
         for (int dy = 0; dy < f.h; ++dy)
             for (int dx = 0; dx < f.w; ++dx) {
                 if (!f.Covers(dx, dy)) continue;
+                if (L.tiles[(size_t)(y + dy) * L.tilesW + x + dx] & MAPTILE_GROUND_BLOCKED) return false;
                 const int hit = UnitAt(x + dx, y + dy);
                 if (hit >= 0 && hit != ignore) return false;
             }
         return true;
     }
 
-    std::vector<int> m_products;
-    std::vector<std::string> m_productNames;
-    int  m_team = 0, m_cat = 0, m_type = 0, m_typeScroll = 0, m_selected = -1;
+    EditorUnit m_template;                            // parameters for new units in build mode
+    bool m_build = false, m_rDragging = false, m_confirmClear = false;
+    int  m_rStartX = 0, m_rStartY = 0;
+    int  m_cat = 0, m_type = 0, m_typeScroll = 0, m_selected = -1;
     int  m_grabX = 0, m_grabY = 0;
     bool m_dragging = false;
 };
@@ -278,7 +431,6 @@ protected:
         Label(line);
         snprintf(line, sizeof line, "Tiles: %d x %d", L.tilesW, L.tilesH);
         Label(line);
-        Toggle("Show tile grid", m_grid);
         IntField("Camera X", L.cameraX, 0, 1 << 20, 32);
         IntField("Camera Y", L.cameraY, 0, 1 << 20, 32);
 
@@ -290,11 +442,10 @@ protected:
     }
 
     void OnClose() override { m_confirmNew = false; }
-    void OnMapDraw(const EditorMapView& v) override { if (m_grid) DrawGrid(v); }
 
 private:
     std::string m_status;
-    bool m_grid = true, m_confirmNew = false;
+    bool m_confirmNew = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -304,6 +455,9 @@ class CCollidersWindow : public CLevelEditorWindow
 public:
     CCollidersWindow() : CLevelEditorWindow("Colliders") {}
 
+    bool ShowGrid() const override { return m_grid; }
+    bool ShowColliders() const override { return true; }
+
 protected:
     void OnGui() override
     {
@@ -312,10 +466,18 @@ protected:
         Label("LMB: block   RMB: clear", Dim);
         IntField("Brush size", m_brush, 1, 15);
         Toggle("Show tile grid", m_grid);
+        Toggle("Show colliders outside", g_editorLayers.collidersOutside);
+        g_editorLayers.colliderBit = kBits[m_layer];
         Space();
         if (Button("Fill layer", ContentWidth() / 2 - 2)) SetAll(true);
         SameLine();
         if (Button("Clear layer")) SetAll(false);
+
+        Heading("Autogenerate (ground blocked)");
+        Label("Tiles near rock / tree colours get blocked", Dim);
+        Slider("Sensitivity", m_sensitivity, 0, 100);
+        if (Button("Autogenerate")) Autogenerate();
+        if (!m_autoStatus.empty()) Label(m_autoStatus.c_str(), Dim);
     }
 
     void OnMapInput(const EditorMapView& v) override
@@ -332,15 +494,6 @@ protected:
 
     void OnMapDraw(const EditorMapView& v) override
     {
-        EditorLevel& L = g_editorLevel;
-        const uint8_t bit = kBits[m_layer];
-        int x0, y0, x1, y1;
-        v.VisibleTiles(x0, y0, x1, y1);
-        for (int y = y0; y < y1; ++y)
-            for (int x = x0; x < x1; ++x)
-                if (*L.Tile(x, y) & bit) Gfx::Fill(v.TileRect(x, y), Gfx::Rgba(230, 40, 40, 110));
-        if (m_grid) DrawGrid(v);
-
         int tx, ty;
         if (v.MouseTile(tx, ty)) {
             const int r0 = (m_brush - 1) / 2;
@@ -350,6 +503,52 @@ protected:
     }
 
 private:
+    // Whole map walkable, then ground blocked where a tile's average colour (3x3 samples)
+    // is near one of kBlockColors. Sensitivity = max RGB distance.
+    void Autogenerate()
+    {
+        static const int kBlockColors[][3] = {
+            { 0x00, 0x95, 0x13 }, { 0x41, 0xAD, 0x5F }, { 0x6D, 0x63, 0x5A },
+            { 0x60, 0x57, 0x52 }, { 0x82, 0x79, 0x72 },
+        };
+        static const int kSamples[3] = { 5, 16, 26 };
+        EditorLevel& L = g_editorLevel;
+        std::vector<DWORD> px;
+        int w = 0, h = 0;
+        if (L.mapJpg.empty() || !DecodeJpegBgra(L.mapJpg.data(), (int)L.mapJpg.size(), px, w, h)) {
+            m_autoStatus = "Import a map first";
+            return;
+        }
+        const int maxDist2 = m_sensitivity * m_sensitivity;
+        int blocked = 0;
+        for (int ty = 0; ty < L.tilesH; ++ty)
+            for (int tx = 0; tx < L.tilesW; ++tx) {
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int sy : kSamples)
+                    for (int sx : kSamples) {
+                        const int x = tx * kEditorTilePx + sx, y = ty * kEditorTilePx + sy;
+                        if (x >= w || y >= h) continue;
+                        const DWORD c = px[(size_t)y * w + x];
+                        r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                        ++n;
+                    }
+                bool match = false;
+                if (n) {
+                    r /= n; g /= n; b /= n;
+                    for (const auto& k : kBlockColors) {
+                        const int dr = r - k[0], dg = g - k[1], db = b - k[2];
+                        if (dr * dr + dg * dg + db * db <= maxDist2) { match = true; break; }
+                    }
+                }
+                uint8_t& t = L.tiles[(size_t)ty * L.tilesW + tx];
+                t = (uint8_t)(match ? (t | MAPTILE_GROUND_BLOCKED) : (t & ~MAPTILE_GROUND_BLOCKED));
+                blocked += match;
+            }
+        char buf[64];
+        snprintf(buf, sizeof buf, "Blocked %d of %d tiles", blocked, L.tilesW * L.tilesH);
+        m_autoStatus = buf;
+    }
+
     void SetAll(bool on)
     {
         const uint8_t bit = kBits[m_layer];
@@ -360,8 +559,9 @@ private:
                                MAPTILE_B1, MAPTILE_B2, MAPTILE_D3 };
     const std::vector<std::string> m_layerNames = { "Ground blocked", "Air blocked", "B0 (unknown)",
                                                     "B1 (no landing / AI)", "B2 (unknown)", "D3 (unknown)" };
-    int  m_layer = 0, m_brush = 1;
+    int  m_layer = 0, m_brush = 1, m_sensitivity = 25;
     bool m_grid = true;
+    std::string m_autoStatus;
 };
 
 // ---------------------------------------------------------------------------
@@ -507,4 +707,36 @@ void RegisterDefaultEditorWindows()
     LevelEditor_AddWindow(new COverlayWindow);
     LevelEditor_AddWindow(new CTimeLimitWindow);
     LevelEditor_AddWindow(new CTeamsWindow);
+}
+
+// ---- map layers drawn on every page ----
+EditorMapLayers g_editorLayers;
+
+void EditorDrawColliders(const EditorMapView& v, uint8_t bit)
+{
+    EditorLevel& L = g_editorLevel;
+    int x0, y0, x1, y1;
+    v.VisibleTiles(x0, y0, x1, y1);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            if (*L.Tile(x, y) & bit) Gfx::Fill(v.TileRect(x, y), Gfx::Rgba(230, 40, 40, 110));
+}
+
+void EditorDrawGrid(const EditorMapView& v) { DrawGrid(v); }
+
+void EditorDrawUnits(const EditorMapView& v)
+{
+    const EditorLevel& L = g_editorLevel;
+    // back to front by the footprint's bottom row
+    std::vector<int> order(L.units.size());
+    for (int i = 0; i < (int)order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return L.units[a].tileY + EditorUnitFootprint(L.units[a].type).h <
+               L.units[b].tileY + EditorUnitFootprint(L.units[b].type).h;
+    });
+    for (int i : order) {
+        const EditorUnit& u = L.units[i];
+        if (!DrawTypeSprites(v, u.type, u.team, u.tileX, u.tileY, Gfx::White))
+            DrawFootprint(v, u.type, u.tileX, u.tileY, TeamColor(u.team, 190), Gfx::Rgba(0, 0, 0, 200), true);
+    }
 }

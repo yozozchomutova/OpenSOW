@@ -175,8 +175,36 @@ void CGameFrame::Shutdown()
 // Render surfaces: one resolution everywhere, menus draw unscaled into it
 // ---------------------------------------------------------------------------
 
+// Menus are laid out for kMenuCanvasH lines; smaller screens draw them on a canvas that tall
+// (same aspect) and Present scales it down. Mouse mapping follows g_screenW / g_screenH.
+static const int kMenuCanvasH = 1080;
+
+static bool IsMenuState(int state)
+{
+    // load / save / options / ESC menu / lobby / main menu
+    return IsAnyOf(state, { 12, 13, 14, 17, 19, 20, 21, 28, 30 });
+}
+
+void CGameFrame::BeginMenuCanvas(int state)
+{
+    if (m_canvas || !Gfx::Ready() || !IsMenuState(state)) return;
+    if (g_screenH <= 0 || g_screenH >= kMenuCanvasH) return;
+    m_realW = g_screenW; m_realH = g_screenH;
+    m_canvas = true;
+    g_screenH = kMenuCanvasH;
+    g_screenW = MulDiv(m_realW, kMenuCanvasH, m_realH);
+}
+
+void CGameFrame::EndMenuCanvas()
+{
+    if (!m_canvas) return;
+    m_canvas = false;
+    g_screenW = m_realW; g_screenH = m_realH;
+}
+
 bool CGameFrame::UpdateRenderSize()
 {
+    EndMenuCanvas();                                 // compare against the real render size
     const int w = g_resList[g_displayRes].w, h = g_resList[g_displayRes].h;
     if (w == g_screenW && h == g_screenH && g_pBackBuffer) return true;
 
@@ -204,8 +232,7 @@ bool CGameFrame::UpdateRenderSize()
     if (!g_pBackBuffer) return GfxError("Cannot create the back buffer", E_OUTOFMEMORY);
 
     // map scroll limits follow the size (never negative)
-    g_Map.m_maxScrollX = max(0, g_Map.m_w * MAP_CELL - g_screenW);
-    g_Map.m_maxScrollY = max(0, g_Map.m_h * MAP_CELL - g_screenH);
+    g_Map.UpdateScrollLimits();
     g_Map.m_dirty = 1;
 
     SetFrameEvent();
@@ -408,7 +435,12 @@ void ResetTicks()
 void UpdateTicks()
 {
     g_dwStartTime = SowTimeUs();
-    g_ticks = s_pacedTicks;                          // slots the pacer advanced (no drift)
+    StepTicks(s_pacedTicks);                         // slots the pacer advanced (no drift)
+}
+
+void StepTicks(int n)
+{
+    g_ticks = n;
     for (int t = 0; t < g_ticks && t < TICK_RING; ++t) {
         g_tickRing[t] = g_tickPhase;
         if (++g_tickPhase >= 60) g_tickPhase = 0;
@@ -420,21 +452,27 @@ void UpdateTicks()
 }
 
 // 60 Hz pacing. With vsync the display paces (one tick per shown frame);
-// otherwise a 1 ms timer. After a stall the game catches up at most 15 ticks.
+// otherwise (or if vsync doesn't block) a 1 ms timer. Stalls catch up at most 15 ticks.
 static void PaceFrame()
 {
     static bool s_init;
     static unsigned long long s_base, s_frame, s_lastVsync;
     s_pacedTicks = 1;
-    if (Gfx::LastVsynced()) {
+    static int s_fastFrames;                         // vsync frames shorter than a 60 Hz slot
+    static bool s_vsyncBroken;                       // latched: present doesn't block, use the timer
+    if (Gfx::LastVsynced() && !s_vsyncBroken) {
         const unsigned long long now = SowTimeUs();
         const long long dt = s_lastVsync ? (long long)(now - s_lastVsync) : 0;
         s_lastVsync = now;
-        if (dt > 100000) s_pacedTicks = (int)min(dt * 60 / 1000000, 15LL);
-        s_init = false;
-        return;
-    }
-    s_lastVsync = 0;
+        // e.g. window on a monitor driven by another GPU
+        s_fastFrames = (dt && dt < 12000) ? s_fastFrames + 1 : 0;
+        if (s_fastFrames >= 5) { s_vsyncBroken = true; SowLog("Vsync not blocking, timer pacing"); }
+        else {
+            if (dt > 100000) s_pacedTicks = (int)min(dt * 60 / 1000000, 15LL);
+            s_init = false;
+            return;
+        }
+    } else s_lastVsync = 0;
     if (!s_init) { s_init = true; s_base = SowTimeUs(); s_frame = 0; }
     const unsigned long long target = s_base + (++s_frame * 1000000ull) / 60;
     const unsigned long long now = SowTimeUs();
@@ -450,16 +488,26 @@ static void PaceFrame()
 // Frame
 // ---------------------------------------------------------------------------
 
-// BMP of the back buffer (-shot)
+// BMP of the last frame (-shot): the GPU scene, else the back buffer
 static void SaveScreenshot(const char* path)
 {
+    std::vector<WORD> scene;
+    int w = g_screenW, h = g_screenH, pitch = 0;
+    void* bits = NULL;
     SurfaceDesc sd = {};
-    if (!g_pBackBuffer || !g_pBackBuffer->Lock(&sd)) return;
-    if (SDL_Surface* s = SDL_CreateSurfaceFrom(g_screenW, g_screenH, SDL_PIXELFORMAT_RGB565, sd.lpSurface, sd.lPitch)) {
+    if (Gfx::Ready() && Gfx::ReadScene(scene, w, h)) {
+        bits = scene.data();
+        pitch = w * 2;
+    } else if (g_pBackBuffer && g_pBackBuffer->Lock(&sd)) {
+        bits = sd.lpSurface;
+        pitch = sd.lPitch;
+    } else
+        return;
+    if (SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGB565, bits, pitch)) {
         if (SDL_SaveBMP(s, SowNativePath(path).c_str())) SowLog("Screenshot saved: %s", path);
         SDL_DestroySurface(s);
     }
-    g_pBackBuffer->Unlock();
+    if (scene.empty()) g_pBackBuffer->Unlock();
 }
 
 // Sprite cursor: cursor.ps6 has 8 animation frames per variant
@@ -494,6 +542,7 @@ bool CGameFrame::Tick()
 {
     if (!UpdateRenderSize()) return false;
     g_Sound.Update();
+    BeginMenuCanvas(GetGameState());
     UpdateMouse();
     RunStateHandler(GetGameState());
 
@@ -507,6 +556,7 @@ bool CGameFrame::Tick()
         DrawCursor();
     }
     Present();
+    EndMenuCanvas();
     PaceFrame();
     UpdateTicks();
 

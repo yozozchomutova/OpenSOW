@@ -22,7 +22,7 @@ std::vector<BYTE> Font_Coverage(SowFont* f, const std::u32string& text, int char
 // Shortened with "..." until it fits `width`
 std::string Font_Ellipsis(SowFont* f, const char* text, int width, int charExtra = 0);
 
-// Onto a 16-bit surface, transparent background (like TextOut)
+// Onto a 16-bit surface, transparent background (like TextOut); a null surface draws on the GPU
 void Font_TextOut(SowSurface* s, int x, int y, const char* text, SowFont* f, COLORREF color);
 // Single line in r: DT_LEFT / DT_CENTER / DT_RIGHT, DT_TOP / DT_VCENTER / DT_BOTTOM, DT_END_ELLIPSIS
 void Font_DrawText(SowSurface* s, const RECT& r, const char* text, SowFont* f, COLORREF color, UINT fmt);

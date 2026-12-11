@@ -6,6 +6,7 @@
 #include "SowGlobals.h"
 #include "CoreInit.h"
 #include "Sprites.h"
+#include "LevelMap.h"
 #include <cmath>
 
 CSoundSystem g_Sound;
@@ -312,8 +313,8 @@ int CSoundSystem::SfxVolume(int x, int y) const
         return v > 0 ? 0 : v;
     }
     if (m_volSfx == 0) return DSBVOLUME_MIN;
-    const int dx = abs(x - g_screenW / 2 - g_scrollX);
-    const int dy = abs(y - g_screenH / 2 - g_scrollY);
+    const int dx = abs(x - ViewW() / 2 - g_scrollX);
+    const int dy = abs(y - ViewH() / 2 - g_scrollY);
     int a = (int)sqrt((double)(dx * dx + dy * dy)) * 3 - 500;
     if (a < 0) a = 0;
     a = -a;

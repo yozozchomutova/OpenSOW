@@ -19,6 +19,7 @@
 #include "Projectile.h"
 #include "InGameUI.h"
 #include "PlayerInput.h"
+#include "NetGame.h"
 #include "Sound.h"
 #include "MissionLogic.h"
 #include "ComputerPlayer.h"
@@ -88,7 +89,7 @@ static void CustomMissionSettings(const EditorLevel& L)
 }
 
 // LoadLevel for a custom level: file, settings, map, gfx
-static bool LoadCustomLevel(const std::string& path)
+bool LoadCustomLevel(const std::string& path)
 {
     ResetFrameEvent();
     std::string error;
@@ -141,7 +142,7 @@ static void CreateCustomUnits()
         int* products = &e.p2;
         for (int i = 0; i < 5; ++i) {
             products[i] = u.production[i].product;
-            products[i + 5] = u.production[i].maxUpgrades;
+            products[i + 5] = u.production[i].product ? EditorMaxUpgrades(u.type) : 0;
             if (u.production[i].product && u.production[i].unlocked) e.p1 = i + 1;
         }
         CreateEdtBuilding(e);
@@ -225,15 +226,9 @@ bool LoadMission(const std::string& saveName, int land)
 //    7. CLevelMap::Draw and the render (false -> false)
 //       then the draw-list flip unless state 7 left
 // ===========================================================================
-bool InGame_StateHandler()
+// Game logic of one frame (g_ticks ticks); localPlayer -1 = no local input (dedicated server)
+void InGame_Step(int localPlayer)
 {
-    if (g_49FBAC) {                                    // first frame after SetGameState
-        g_49FBAC = 0;
-        static const char* const kMusic[4] = { "level01.wav", "level02.wav", "level03.wav", "level04.wav" };
-        g_Sound.PlayMusic(kMusic[Random(4)]);          // (kept while a level track is current)
-        g_Map.m_dirty = 1;
-    }
-
     // 2. the tick ring
     for (int t = 0; t < g_ticks && t < TICK_RING; ++t) {
         if (g_tickRing[t] != 0) continue;              // phase 0 only
@@ -249,7 +244,8 @@ bool InGame_StateHandler()
     // chat lines: network game only
 
     // 4. per player
-    const int localPlayer = (unsigned)g_curProfile < MAX_PLAYERS ? g_curProfile : 0;
+    const bool netGame = NetGame_Active() || g_dedicated;
+    NetGame_Update();                                  // orders from the server
     PrepareUnitStep();                                 // NOT original: path-search block map
     for (int p = 0; p < MAX_PLAYERS; ++p) {
         if (p == localPlayer) {
@@ -269,7 +265,7 @@ bool InGame_StateHandler()
             if (dx || dy) g_Map.ScrollBy(dx, dy, g_curProfile);
             UpdateInGameUI();                          // panel keys / Update / HitTest
             UnitsMouseInput(p);
-        } else if (g_prevSelection == -1 && !g_71CEFB && p != 2) {
+        } else if (g_prevSelection == -1 && !g_71CEFB && p != 2 && (!netGame || NetGame_AiControls(p))) {
             ComputerPlayer(p);
         }
         UpdatePower(p);                                // wind plants
@@ -287,12 +283,24 @@ bool InGame_StateHandler()
     UpdateAirEffects();
     UpdateClouds();
     // ---- 6. ----
-    if (g_prevSelection == -1) CheckMissionEnd();
+    if (g_prevSelection == -1 && localPlayer >= 0) CheckMissionEnd();
     RespawnAdvancers();
-    // unit id under the local cursor (only used by a debug text)
+}
+
+bool InGame_StateHandler()
+{
+    if (g_49FBAC) {                                    // first frame after SetGameState
+        g_49FBAC = 0;
+        static const char* const kMusic[4] = { "level01.wav", "level02.wav", "level03.wav", "level04.wav" };
+        g_Sound.PlayMusic(kMusic[Random(4)]);          // (kept while a level track is current)
+        g_Map.m_dirty = 1;
+    }
+    const int localPlayer = (unsigned)g_curProfile < MAX_PLAYERS ? g_curProfile : 0;
+    InGame_Step(localPlayer);
 
     // ---- render ----
-    g_Map.m_dirty = 1;                                 // NOT original: no map-object layer, redraw each frame
+    g_Map.m_dirty = 1;                                // NOT original: no map-object layer, redraw each frame
+    BeginWorldView();                                  // zoomed world layer
     g_Map.Draw();
     DrawBuildings();                                   // building pass
     DrawUnits();                                       // unit pass
@@ -305,23 +313,22 @@ bool InGame_StateHandler()
     DrawHealthBars(localPlayer);                       // raster pass
     DrawAircraft();                                    // sorted by y + air effects
     DrawSatLasers();                                   // satellite lasers
-    DrawSelection(g_pBackBuffer, localPlayer);         // drag-selection rectangle
-    DrawBuildingSelection(g_pBackBuffer, localPlayer); // selected building/tower overlay
+    DrawSelection(localPlayer);                        // drag-selection rectangle
+    DrawBuildingSelection(localPlayer);                // selected building/tower overlay
     DrawSentryPlacement(localPlayer);                  // sentry footprint
     DrawClouds();                                      // additive, y - 200
-    DrawInGameUI();                                    // panel/cursor layer
-
-    if (g_pBackBuffer) {
-        // map objects from the .edt aren't reconstructed: a cross each
-        const WORD cyan = SowSurface::Color(RGB(0, 200, 255));
-        for (size_t i = 0; i < g_edtObjects.size(); ++i) {
-            const EdtObject& o = g_edtObjects[i];
-            int x = o.x - g_scrollX, y = o.y - g_scrollY;
-            if (x < -20 || y < -20 || x > g_screenW + 20 || y > g_screenH + 20) continue;
-            g_pBackBuffer->Line(x - 6, y - 6, x + 6, y + 6, cyan, 2);
-            g_pBackBuffer->Line(x + 6, y - 6, x - 6, y + 6, cyan, 2);
-        }
+    NetGame_DrawCursors();                             // other players' cursors
+    // map objects from the .edt aren't reconstructed: a cross each
+    const WORD cyan = SowSurface::Color(RGB(0, 200, 255));
+    for (size_t i = 0; i < g_edtObjects.size(); ++i) {
+        const EdtObject& o = g_edtObjects[i];
+        int x = o.x - g_scrollX, y = o.y - g_scrollY;
+        if (x < -20 || y < -20 || x > g_screenW + 20 || y > g_screenH + 20) continue;
+        ScreenLine(x - 6, y - 6, x + 6, y + 6, cyan, 2);
+        ScreenLine(x + 6, y - 6, x - 6, y + 6, cyan, 2);
     }
+    EndWorldView();
+    DrawInGameUI();                                    // panel/cursor layer
     // ESC and the other keys: UpdateInGameUI (InGameUI.cpp)
     return true;
 }

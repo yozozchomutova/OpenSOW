@@ -16,6 +16,7 @@
 #include "Sound.h"
 #include "Aircraft.h"
 #include "KeyBindings.h"
+#include "NetGame.h"
 
 extern int g_lastLevel;
 
@@ -30,6 +31,7 @@ static int  s_wx, s_wy, s_cx, s_cy;                    // +0x40 / +0x44 / +0x48 
 static int  s_sentryW = 1, s_sentryH = 1;              // +0x1D4 / +0x1D8
 static BYTE s_cellState[8];                            // +0x170  1 blocked, 2 free
 static bool s_placeOk;                                 // +0x1E0
+static int  s_airQueued;                               // strikes sent but not yet applied (net)
 static int  s_airType;                                 // +0x1E4
 static bool s_airMode;                                 // +0x1E8
 static bool s_rallyMode;                               // +0x1E9
@@ -101,7 +103,7 @@ static void EngineerCommand(CMobileUnit* engineer, CBuilding* bld, int type, boo
     c.type = type;
     if (!BuildingTarget(bld, c.target)) return;
     c.bld = bld;
-    engineer->IssueCommand(c, queue);
+    SubmitOrder(engineer, c, queue);
     if (engineer->m_player == g_curProfile) {
         g_Sound.Play(SFX_TT_DEST);                     // 0x37
         bld->StartBlink();
@@ -140,53 +142,102 @@ void SelectOnly(void* object, int player)
 // or the terrain (byte grid) is on it, else free (2).
 //  The cheat flag waives the building rule.
 // ===========================================================================
-static void TestSentryPlacement(int player)
+// Footprint test of a sentry at (cx, cy); cells (optional) get 1 blocked / 2 free
+static bool SentryFits(int player, int type, int cx, int cy, BYTE* cells)
 {
-    const int type = g_placeSentry;
-    s_sentryW = 1;
-    s_sentryH = (type == 0x1C || type == 0x1D) ? 2 : 1;
-    const int cx = s_cx, cy = s_cy;
-    memset(s_cellState, 0, sizeof s_cellState);
-    s_placeOk = false;
-    if (cx < 0 || cx + s_sentryW >= g_mapW || cy < 0 || cy + s_sentryH >= g_mapH) return;
+    const int w = 1, h = (type == 0x1C || type == 0x1D) ? 2 : 1;
+    if (cx < 0 || cx + w >= g_mapW || cy < 0 || cy + h >= g_mapH) return false;
 
     bool nearOwn = false;
-    for (int x = cx - 2; x < cx + s_sentryW + 2 && !nearOwn; ++x)
-        for (int y = cy - 2; y < cy + s_sentryH + 2 && !nearOwn; ++y) {
+    for (int x = cx - 2; x < cx + w + 2 && !nearOwn; ++x)
+        for (int y = cy - 2; y < cy + h + 2 && !nearOwn; ++y) {
             if (x < 0 || y < 0 || x >= g_mapW - 1 || y >= g_mapH - 1) continue;
             CBuilding* b = BuildingAtCell(x, y);
             if (b && b->m_player == player) nearOwn = true;
         }
 
-    s_placeOk = true;
+    bool ok = true;
     int n = 0;
-    for (int x = cx; x < cx + s_sentryW; ++x)
-        for (int y = cy; y < cy + s_sentryH; ++y) {
+    for (int x = cx; x < cx + w; ++x)
+        for (int y = cy; y < cy + h; ++y) {
             const DWORD o = g_gridGround1[x * MAP_MAX + y];
             const bool unit = o >= 1 && o <= 3 * MAX_UNITS;
             const bool blocked = unit || BuildingAtCell(x, y) || g_Map.m_ground[x][y] != 0;
-            if (!blocked && nearOwn) s_cellState[n++] = 2;
-            else { s_cellState[n++] = 1; s_placeOk = false; }
+            if (!blocked && nearOwn) { if (cells) cells[n] = 2; }
+            else { if (cells) cells[n] = 1; ok = false; }
+            ++n;
         }
+    return ok;
+}
+
+static void TestSentryPlacement(int player)
+{
+    const int type = g_placeSentry;
+    s_sentryW = 1;
+    s_sentryH = (type == 0x1C || type == 0x1D) ? 2 : 1;
+    memset(s_cellState, 0, sizeof s_cellState);
+    s_placeOk = SentryFits(player, type, s_cx, s_cy, s_cellState);
+}
+
+// ===========================================================================
+//  Player actions; run in server order in multiplayer (NetGame.cpp)
+// ===========================================================================
+bool PlaceSentry(int player, int type, int cx, int cy)
+{
+    if ((unsigned)player >= MAX_PLAYERS || type < 0x19 || type > 0x1D) return false;
+    if (!g_panel[player].m_flags[type - 0x19] || g_credits[player] < SentryCost(type)) return false;
+    if (!SentryFits(player, type, cx, cy, NULL)) return false;
+    g_credits[player] -= SentryCost(type);
+    CreateBuilding(cx, cy, player, type, false);
+    g_Sound.PlayExplosion(PI_SND_SENTRY, cx * 32 + 16, cy * 32 + 16);   // (0x48, x, y)
+    g_Map.m_dirty = 1;
+    return true;
+}
+
+bool OrderAirStrike(int player, int type, int x, int y)
+{
+    if ((unsigned)player >= MAX_PLAYERS || type < 0x1E || type > 0x22) return false;
+    if (g_panel[player].SpecialCount(type) <= 0) return false;
+    if (x < 0 || y < 0 || x >= g_mapW * 32 || y >= g_mapH * 32) return false;
+    if (g_gridAir0[(x >> 5) * MAP_MAX + (y >> 5)] == 0xFFFFFD) return false;
+    QueueAirStrike(type, x, y, player);
+    g_panel[player].UseSpecial(type);
+    return true;
+}
+
+static bool IsFactory(const CBuilding* b)
+{
+    return b->m_type == 0x65 || b->m_type == 0x66 || b->m_type == 0x67 || b->m_type == 0x6C;
+}
+
+bool SetRallyPoint(int player, CBuilding* b, int x, int y)
+{
+    bool alive = false;                                // the pointer may be gone
+    for (int q = 0; q < MAX_PLAYERS && b && !alive; ++q)
+        for (int k = 0; k < g_buildingCount[q]; ++k)
+            if (g_buildings[q][k] == b) { alive = true; break; }
+    if (!alive || b->m_destroyed || b->m_player != player || !IsFactory(b)) return false;
+    if (x < 0 || y < 0 || x >= g_mapW * 32 || y >= g_mapH * 32) return false;
+    b->m_rallyX = x - x % 32 + 16;                     // +0x2C0
+    b->m_rallyY = y - y % 32 + 16;                     // +0x2C4
+    return true;
 }
 
 // the footprint cells, additive extras\sizer[0] free / [1] blocked
 void DrawSentryPlacement(int player)
 {
     (void)player;
-    if (g_placeSentry < 0 || !g_pBackBuffer) return;
+    if (g_placeSentry < 0) return;
     if (MouseOverPanel()) return;                      // drawn only over the map (+0x168 == -1)
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
     int n = 0;
     for (int x = s_cx; x < s_cx + s_sentryW; ++x)
         for (int y = s_cy; y < s_cy + s_sentryH; ++y) {
             const BYTE st = s_cellState[n++];
             if (st == 1 || st == 2)
-                DrawSpriteAdd(x * 32 + 16, y * 32 + 16, false, g_spr_sizer[st == 2 ? 0 : 1],
-                              (WORD*)sd.lpSurface, sd.lPitch / 2);
+                DrawSpriteAdd(x * 32 + 16, y * 32 + 16, false, g_spr_sizer[st == 2 ? 0 : 1], sc.bits, sc.pitch);
         }
-    g_pBackBuffer->Unlock();
 }
 
 // ===========================================================================
@@ -202,7 +253,7 @@ void DrawSentryPlacement(int player)
 //      until nothing moves - each unit steps one cell at a time toward the
 //      clicked cell in x, then in y, while the next cell is unclaimed
 //   5. SetOrder(1, target) for each; type 0x2E stays put on lands 3 and 8
-//  Network games send the order instead.
+//  Network games send the order instead (SubmitOrder).
 // ===========================================================================
 void MoveSelected(int player, int x, int y, bool queue)
 {
@@ -283,7 +334,7 @@ void MoveSelected(int player, int x, int y, bool queue)
         if ((g_lastLevel == 3 || g_lastLevel == 8) && sel[i]->m_type == 0x2E) continue;
         CMobileUnit::Command c = {};
         c.type = CMobileUnit::CMD_MOVE;  c.x = tgt[i].x;  c.y = tgt[i].y;
-        sel[i]->IssueCommand(c, queue);
+        SubmitOrder(sel[i], c, queue);
     }
 }
 
@@ -305,6 +356,7 @@ static void PanelClick(int player, int hover)
         if (rel) {
             s_airType = 0x1E + (hover - HOVER_SPECIAL);
             s_airMode = true;
+            s_airQueued = 0;
             g_placeSentry = -1;
             s_rallyMode = false;
         }
@@ -313,8 +365,8 @@ static void PanelClick(int player, int hover)
     } else if (hover == HOVER_RADAR) {                 // the minimap
         if (g_mouse.down) {
             const int ox = pn.m_radar.m_x + g_screenW + 6, oy = pn.m_radar.m_y + 6;
-            g_Map.ScrollTo((g_mouse.x - ox) * 32 - g_screenW / 2,
-                           (g_mouse.y - oy) * 32 - g_screenH / 2, player);
+            g_Map.ScrollTo((g_mouse.x - ox) * 32 - ViewW() / 2,
+                           (g_mouse.y - oy) * 32 - ViewH() / 2, player);
             s_moveX = s_moveY = -20000;                // no drag box from here
         }
         if (g_mouse.rreleased && player == g_curProfile)
@@ -356,6 +408,7 @@ void PickAirStrike(int player, int slot)
     if (icon < HOVER_SPECIAL || icon >= HOVER_SPECIAL + 5) return;
     s_airType = 0x1E + (icon - HOVER_SPECIAL);
     s_airMode = true;
+    s_airQueued = 0;
     g_placeSentry = -1;
     s_rallyMode = false;
 }
@@ -380,6 +433,13 @@ void StartRallyMode(int player)
 // ===========================================================================
 static const CBuilding* s_hoverBuilding = NULL;
 const CBuilding* HoveredBuilding() { return s_hoverBuilding; }
+
+void PlayerInput_ForgetObjects()
+{
+    s_hoverBuilding = NULL;
+    s_rallyBuilding = NULL;
+    s_rallyMode = false;
+}
 
 static void MouseHandler(int player);
 void UnitsMouseInput(int player)
@@ -427,10 +487,13 @@ static void MouseHandler(int player)
     // RMB held: the mouse motion scrolls the map
     if (g_mouse.rdown && (g_mouse.dx || g_mouse.dy))
         g_Map.ScrollBy(g_mouse.dx, g_mouse.dy, player);
+    // wheel over the map: zoom around the cursor
+    if (g_mouse.wheel && g_panel[player].m_hover == HOVER_NONE)
+        ZoomView(g_mouse.wheel, g_mouse.x, g_mouse.y, player);
 
     // world position (+0x40 / +0x44), clamped to the map, and its cell
-    s_wx = max(0, min(g_mapW * 32 - 1, g_scrollX + g_mouse.x));
-    s_wy = max(0, min(g_mapH * 32 - 1, g_scrollY + g_mouse.y));
+    s_wx = max(0, min(g_mapW * 32 - 1, MouseWorldX()));
+    s_wy = max(0, min(g_mapH * 32 - 1, MouseWorldY()));
     s_cx = s_wx >> 5;  s_cy = s_wy >> 5;
 
     // the panel (already ran in UpdateInGameUI)
@@ -451,10 +514,12 @@ static void MouseHandler(int player)
         const bool blocked = g_gridAir0[s_cx * MAP_MAX + s_cy] == 0xFFFFFD;      // air grid
         if (g_mouse.released && !blocked) {
             s_airMode = false;
-            // (time
-            // ); a network game queues it instead (not reconstructed)
-            QueueAirStrike(s_airType, s_wx, s_wy, player);
-            g_panel[player].UseSpecial(s_airType);
+            const bool sent = SubmitAirStrike(player, s_airType, s_wx, s_wy);
+            if (sent && NetGame_Active()) ++s_airQueued;
+            // Shift keeps the air strike selected while that type is left
+            if (Action_Down(ACT_QUEUE_ORDER) &&
+                g_panel[player].SpecialCount(s_airType) - s_airQueued > 0)
+                s_airMode = true;
             if (player == g_curProfile) {
                 ClickEffect(s_wx, s_wy, g_spr_cross_as, 0x14);
                 g_Sound.Play(PI_SND_TARGET, s_wx, s_wy);
@@ -468,12 +533,7 @@ static void MouseHandler(int player)
     // sentry placement
     if (g_placeSentry != -1) {
         if (g_mouse.released && s_placeOk) {
-            const int type = g_placeSentry;
-            g_credits[player] -= SentryCost(type);
-            // network: queued instead
-            CreateBuilding(s_cx, s_cy, player, type, false);
-            g_Sound.PlayExplosion(PI_SND_SENTRY, s_wx, s_wy);   // (0x48, x, y)
-            g_Map.m_dirty = 1;
+            SubmitSentry(player, g_placeSentry, s_cx, s_cy);
             g_placeSentry = -1;
         }
         if (g_placeSentry != -1) { SetCursor(CUR_ARROW); return; }
@@ -484,18 +544,9 @@ static void MouseHandler(int player)
         if (g_mouse.released && !BuildingAtCell(s_cx, s_cy)) {
             s_rallyMode = false;
             SetCursor(CUR_AIR);
-            CBuilding* b = s_rallyBuilding;
-            bool alive = false;                        // the original holds an id; the
-            for (int q = 0; q < MAX_PLAYERS && b && !alive; ++q)   // pointer may be gone
-                for (int k = 0; k < g_buildingCount[q]; ++k)
-                    if (g_buildings[q][k] == b) { alive = true; break; }
-            if (alive && !b->m_destroyed) {
-                b->m_rallyX = s_wx - s_wx % 32 + 16;   // +0x2C0
-                b->m_rallyY = s_wy - s_wy % 32 + 16;   // +0x2C4
-                if (player == g_curProfile) {
-                    ClickEffect(b->m_rallyX, b->m_rallyY, g_spr_cross_rp, 0x14);
-                    g_Sound.Play(PI_SND_TARGET);
-                }
+            if (SubmitRally(player, s_rallyBuilding, s_wx, s_wy) && player == g_curProfile) {
+                ClickEffect(s_wx - s_wx % 32 + 16, s_wy - s_wy % 32 + 16, g_spr_cross_rp, 0x14);
+                g_Sound.Play(PI_SND_TARGET);
             }
         }
         if (s_rallyMode) { SetCursor(BuildingAtCell(s_cx, s_cy) ? CUR_NO : CUR_RALLY); return; }
@@ -595,7 +646,7 @@ static void MouseHandler(int player)
                         if (!u || !u->m_selected[player] || u == unit) continue;
                         CMobileUnit::Command c = {};
                         c.type = CMobileUnit::CMD_ATTACK;  c.target = t;  c.force = force;
-                        u->IssueCommand(c, shift);
+                        SubmitOrder(u, c, shift);
                         ordered = true;
                     }
                 if (ordered) {
@@ -648,7 +699,7 @@ static void MouseHandler(int player)
                             if (!u || !u->m_selected[player]) continue;
                             CMobileUnit::Command c = {};
                             c.type = CMobileUnit::CMD_ATTACK;  c.target = t;  c.force = force;
-                            u->IssueCommand(c, shift);
+                            SubmitOrder(u, c, shift);
                             ordered = true;
                         }
                     if (ordered) {
@@ -667,16 +718,18 @@ static void MouseHandler(int player)
         MoveSelected(player, s_wx, s_wy, Action_Down(ACT_QUEUE_ORDER));
 }
 
-// The drag rectangle (NOT original drawing: lines on the back buffer)
-void DrawSelection(SowSurface* s, int player)
+// The drag rectangle (NOT original drawing: screen lines)
+void DrawSelection(int player)
 {
     (void)player;
-    if (s && s_dragging && g_mouse.down) {
+    if (s_dragging && g_mouse.down) {
+        // world view coordinates (drawn inside BeginWorldView)
         const int x0 = s_pressX - g_scrollX, y0 = s_pressY - g_scrollY;
+        const int x1 = MouseWorldX() - g_scrollX, y1 = MouseWorldY() - g_scrollY;
         const WORD white = SowSurface::Color(RGB(255, 255, 255));
-        s->Line(x0, y0, g_mouse.x, y0, white);
-        s->Line(g_mouse.x, y0, g_mouse.x, g_mouse.y, white);
-        s->Line(g_mouse.x, g_mouse.y, x0, g_mouse.y, white);
-        s->Line(x0, g_mouse.y, x0, y0, white);
+        ScreenLine(x0, y0, x1, y0, white);
+        ScreenLine(x1, y0, x1, y1, white);
+        ScreenLine(x1, y1, x0, y1, white);
+        ScreenLine(x0, y1, x0, y0, white);
     }
 }

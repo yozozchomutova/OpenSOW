@@ -3,6 +3,7 @@
 #include "Input.h"
 #include "SowGlobals.h"
 #include "Datasets.h"
+#include "Renderer.h"
 #include "stb/stb_truetype.h"
 #include <map>
 #include <memory>
@@ -297,6 +298,7 @@ static void Blend(SowSurface* s, int x, int y, const char* text, SowFont* f, COL
 
 void Font_TextOut(SowSurface* s, int x, int y, const char* text, SowFont* f, COLORREF color)
 {
+    if (!s) { Gfx::TextAt(x, y, text, f, Gfx::Rgb(color)); return; }
     Blend(s, x, y, text, f, color, nullptr);
 }
 
@@ -310,5 +312,6 @@ void Font_DrawText(SowSurface* s, const RECT& r, const char* text, SowFont* f, C
     else if (fmt & DT_RIGHT) x = r.right - sz.cx;
     if (fmt & DT_VCENTER)     y = (r.top + r.bottom - sz.cy) / 2;
     else if (fmt & DT_BOTTOM) y = r.bottom - sz.cy;
+    if (!s) { Gfx::TextAt(x, y, t.c_str(), f, Gfx::Rgb(color)); return; }   // not clipped to r
     Blend(s, x, y, t.c_str(), f, color, &r);
 }

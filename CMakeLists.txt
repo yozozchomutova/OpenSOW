@@ -39,15 +39,7 @@ else()
         HAS_INET_PTON=1 HAS_INET_NTOP=1 HAS_MSGHDR_FLAGS=1 HAS_SOCKLEN_T=1)
 endif()
 
-# ---------------------------------------------------------------------------
-# Dedicated server (portable)
-# ---------------------------------------------------------------------------
-if(OPENSOW_BUILD_SERVER)
-    add_executable(OpenSOWServer OpenSOWServer/OpenSOWServer.cpp)
-    target_link_libraries(OpenSOWServer PRIVATE enet)
-endif()
-
-if(NOT OPENSOW_BUILD_GAME)
+if(NOT OPENSOW_BUILD_GAME AND NOT OPENSOW_BUILD_SERVER)
     return()
 endif()
 
@@ -84,9 +76,10 @@ target_compile_definitions(volk PUBLIC VK_NO_PROTOTYPES)
 target_link_libraries(volk PUBLIC ${CMAKE_DL_LIBS})
 
 # ---------------------------------------------------------------------------
-# Game
+# Game code (everything but main(): shared by the game and the dedicated server)
 # ---------------------------------------------------------------------------
 file(GLOB OPENSOW_SOURCES CONFIGURE_DEPENDS Game/*.cpp Game/*.h)
+list(FILTER OPENSOW_SOURCES EXCLUDE REGEX "/Game/Main\\.cpp$")
 
 # Single-header libraries (stb, pl_mpeg)
 add_library(thirdparty STATIC ThirdParty/ThirdParty.c)
@@ -95,14 +88,32 @@ if(NOT WIN32)
     target_link_libraries(thirdparty PUBLIC m)
 endif()
 
-add_executable(OpenSOW WIN32 MACOSX_BUNDLE ${OPENSOW_SOURCES})
-target_include_directories(OpenSOW PRIVATE Game)
-target_link_libraries(OpenSOW PRIVATE enet SDL3::SDL3-static volk thirdparty)
-
+add_library(opensow_core STATIC ${OPENSOW_SOURCES})
+target_include_directories(opensow_core PUBLIC Game)
+target_link_libraries(opensow_core PUBLIC enet SDL3::SDL3-static volk thirdparty)
 if(WIN32)
-    target_sources(OpenSOW PRIVATE OpenSOW.rc)
-    target_compile_definitions(OpenSOW PRIVATE _WINDOWS _MBCS)
+    target_compile_definitions(opensow_core PUBLIC _MBCS)
     if(MSVC)
-        target_compile_options(OpenSOW PRIVATE /MP /sdl)
+        target_compile_options(opensow_core PRIVATE /MP /sdl)
     endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Game
+# ---------------------------------------------------------------------------
+if(OPENSOW_BUILD_GAME)
+    add_executable(OpenSOW WIN32 MACOSX_BUNDLE Game/Main.cpp)
+    target_link_libraries(OpenSOW PRIVATE opensow_core)
+    if(WIN32)
+        target_sources(OpenSOW PRIVATE OpenSOW.rc)
+        target_compile_definitions(OpenSOW PRIVATE _WINDOWS)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Dedicated server (console; runs the game logic, needs the OpenSOWData folder)
+# ---------------------------------------------------------------------------
+if(OPENSOW_BUILD_SERVER)
+    add_executable(OpenSOWServer OpenSOWServer/OpenSOWServer.cpp)
+    target_link_libraries(OpenSOWServer PRIVATE opensow_core)
 endif()

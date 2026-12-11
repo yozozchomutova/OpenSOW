@@ -232,3 +232,13 @@ void RebuildBlockMap();
 // HP indicator pass, drawn into the 16-bit back buffer.
 void DrawHealthBars(int player);
 
+// Editor preview of a type facing east: frames drawn at the cell centre + offY; null if none / not loaded
+struct UnitPreview
+{
+    SowFrame body = nullptr, gun = nullptr;
+    int bodyOffY = 0, gunOffY = 0;
+};
+bool GetUnitPreview(int type, int player, UnitPreview& out);
+// Gun range of a unit type in cells; false when it has no gun
+bool GetUnitRange(int type, int& rangeMin, int& rangeMax);
+

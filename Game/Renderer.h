@@ -45,6 +45,7 @@ int      Height(const Texture* t);
 // Sprite frames (RLE) converted on first use; call ForgetSprites when frames are freed
 Texture* SpriteTexture(SowFrame frame);
 Texture* MaskTexture(SowFrame frame);                // .msk / .sha frames: white where copied
+Texture* ShapeTexture(SowFrame frame);               // sprite frame as a white silhouette
 void     ForgetSprites();
 void     ForgetSurface(const SowSurface* s);
 
@@ -54,6 +55,15 @@ void Draw(Texture* t, const RECT& dst, const RECT* src = nullptr, Color tint = W
 void Fill(const RECT& dst, Color c, Blend b = BLEND_ALPHA);
 void DrawSprite(SowFrame frame, int x, int y, Color tint = White, Blend b = BLEND_ALPHA);   // hotspot at (x, y)
 void DrawMask(SowFrame frame, int left, int top, Color c, Blend b = BLEND_ALPHA);
+void DrawShape(SowFrame frame, int x, int y, Color c, Blend b = BLEND_ALPHA);              // hotspot at (x, y)
+// Line through pixel centres, both ends included
+void Line(int x0, int y0, int x1, int y1, Color c, float width = 1.f, Blend b = BLEND_ALPHA);
+// Scene stencil masks, cleared every frame (the CPU depth / shadow mask buffers)
+enum { MASK_DEPTH = 1, MASK_SHADOW = 2 };
+// Later scene draws land only where (mask & bits) == value; MaskTest(0, 0) ends it
+void MaskTest(int bits, int value);
+// Sets or clears mask bits under the copy runs of a pixel-less frame (.til / .msk / .sha)
+void StampMask(SowFrame frame, int left, int top, int bits, bool set);
 // Surface pixels as they are at Present (dst NULL = whole screen)
 void DrawSurface(const SowSurface* s, const RECT* dst = nullptr, Blend b = BLEND_OPAQUE);
 // Stretch t over dst; cover = keep aspect and crop instead of distorting
@@ -62,8 +72,12 @@ void DrawImage(Texture* t, const RECT& dst, bool cover, Color tint = White);
 void Scanlines(int first, Color c, Blend b = BLEND_ALPHA);
 // Later draws go on top of the scaled scene and are not captured (the cursor)
 void BeginOverlay();
+// Scale of later scene positions (world zoom), reset at Present
+void SetWorldScale(float s);
 // Copy of the last presented scene, without the overlay; null when there is none
 Texture* CaptureScene();
+// Pixels of the last presented scene as RGB565 (waits for the GPU); false when there is none
+bool ReadScene(std::vector<WORD>& px, int& w, int& h);
 
 // TrueType text (Font.h), cached as textures
 SIZE TextSize(const char* text, SowFont* font, int charExtra = 0);

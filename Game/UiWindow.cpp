@@ -7,6 +7,26 @@ using namespace UiStyle;
 
 static const int kItemH = 22;                         // list box row
 
+// IntField being typed into (keyed by its value pointer)
+static const void* s_editKey = nullptr;
+static std::string s_editText, s_typed;
+static bool s_editSeen = false;
+
+bool UiWindow_Char(unsigned ch)
+{
+    if (!s_editKey) return false;
+    s_typed += (char)ch;
+    return true;
+}
+
+void UiWindow_NewFrame()
+{
+    if (!s_editSeen) s_editKey = nullptr;              // field no longer drawn
+    s_editSeen = false;
+}
+
+bool UiWindow_Typing() { return s_editKey != nullptr; }
+
 static bool ShiftHeld() { return (g_keys[DIK_LSHIFT] | g_keys[DIK_RSHIFT]) & 0x80; }
 
 static void WidgetBox(const RECT& r, bool hover, bool selected)
@@ -105,6 +125,39 @@ bool CUiWindow::Toggle(const char* label, bool& value)
     return true;
 }
 
+bool CUiWindow::Slider(const char* label, int& value, int minV, int maxV)
+{
+    const RECT r = NextRect(0);
+    if (!g_mouse.down && m_dragSlider == &value) m_dragSlider = nullptr;
+    if (!Visible(r) || maxV <= minV) return false;
+    const int mid = (r.left + r.right) / 2, numW = 44;
+    const RECT track = { mid, r.top + RowH / 2 - 3, r.right - numW - 4, r.top + RowH / 2 + 3 };
+    const RECT hit = { track.left - 6, r.top, track.right + 6, r.bottom };
+    Gfx::Text(label, RECT{ r.left, r.top, mid - 4, r.bottom }, Font, Dim, DT_LEFT | DT_END_ELLIPSIS);
+
+    int v = value;
+    if (g_mouse.clicked && Hovered(hit)) m_dragSlider = &value;
+    if (m_dragSlider == &value && g_mouse.down) {
+        const int w = max(1, (int)(track.right - track.left));
+        v = minV + (int)((long long)(g_mouse.x - track.left) * (maxV - minV) / w);
+    }
+    if (g_mouse.wheel && Hovered(hit)) { v += g_mouse.wheel; m_wheelUsed = true; }
+    v = max(minV, min(maxV, v));
+
+    const int knobX = track.left + (int)((long long)(v - minV) * (track.right - track.left) / (maxV - minV));
+    TextUi_Box(track, Panel, Edge);
+    Gfx::Fill(RECT{ track.left + 1, track.top + 1, knobX, track.bottom - 1 }, Gfx::Rgb(Active));
+    const RECT knob = { knobX - 5, r.top + 4, knobX + 5, r.bottom - 4 };
+    TextUi_Box(knob, Hovered(hit) || m_dragSlider == &value ? Accent : Text, Edge);
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", v);
+    Gfx::Text(buf, RECT{ r.right - numW, r.top, r.right, r.bottom }, Font, Text, DT_RIGHT);
+
+    if (v == value) return false;
+    value = v;
+    return true;
+}
+
 bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int step)
 {
     const RECT r = NextRect(0);
@@ -116,16 +169,46 @@ bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int 
     Gfx::Text(label, RECT{ r.left, r.top, mid - 4, r.bottom }, Font, Dim, DT_LEFT | DT_END_ELLIPSIS);
     WidgetBox(minus, Hovered(minus), false);
     WidgetBox(plus, Hovered(plus), false);
-    TextUi_Box(field, Panel, Edge);
     Gfx::Text("-", minus, Font, Text, DT_CENTER);
     Gfx::Text("+", plus, Font, Text, DT_CENTER);
-    char buf[32];
-    snprintf(buf, sizeof buf, "%d", value);
-    Gfx::Text(buf, field, Font, Text, DT_CENTER);
+    int v = value;
+
+    // keyboard: click the field, type, Enter / click away commits, Esc cancels
+    if (Clicked(field) && s_editKey != &value) {
+        s_editKey = &value;
+        s_editText = std::to_string(value);
+        s_typed.clear();
+    }
+    bool editing = s_editKey == &value;
+    if (editing) {
+        s_editSeen = true;
+        bool commit = g_mouse.clicked && !Hovered(field);
+        for (char c : s_typed) {
+            if (c >= '0' && c <= '9' && s_editText.size() < 11) s_editText += c;
+            else if (c == '-' && s_editText.empty() && minV < 0) s_editText += c;
+            else if (c == 8 && !s_editText.empty()) s_editText.pop_back();
+            else if (c == '\r' || c == '\t') commit = true;
+            else if (c == 0x1B) { s_editKey = nullptr; editing = false; break; }
+        }
+        s_typed.clear();
+        if (editing && commit) {
+            const long long n = atoll(s_editText.c_str());
+            v = (int)max((long long)minV, min((long long)maxV, n));
+            s_editKey = nullptr;
+            editing = false;
+        }
+    }
+    TextUi_Box(field, editing ? Hover : Panel, editing ? Accent : Edge);
+    if (editing) {
+        Gfx::Text((s_editText + "_").c_str(), field, Font, Accent, DT_CENTER);
+    } else {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%d", value);
+        Gfx::Text(buf, field, Font, Text, DT_CENTER);
+    }
 
     // click: step (shift x10), wheel over the field: step
     const int s = ShiftHeld() ? step * 10 : step;
-    int v = value;
     if (Clicked(minus)) v -= s;
     if (Clicked(plus))  v += s;
     if (g_mouse.wheel && Hovered(field)) { v += g_mouse.wheel * s; m_wheelUsed = true; }
@@ -166,9 +249,11 @@ bool CUiWindow::Choice(const char* label, int& index, const std::vector<std::str
     return true;
 }
 
-bool CUiWindow::ListBox(int& selected, const std::vector<std::string>& items, int rows, int& scroll)
+bool CUiWindow::ListBox(int& selected, const std::vector<std::string>& items, int rows, int& scroll,
+                        const std::function<void(int, const RECT&)>& drawIcon, int itemH)
 {
-    const RECT r = NextRect(0, rows * kItemH + 2);
+    const int ih = itemH > 0 ? itemH : kItemH;
+    const RECT r = NextRect(0, rows * ih + 2);
     if (!Visible(r)) return false;
     const int n = (int)items.size();
     TextUi_Box(r, Panel, Edge);
@@ -179,11 +264,17 @@ bool CUiWindow::ListBox(int& selected, const std::vector<std::string>& items, in
     bool changed = false;
     for (int row = 0; row < rows && scroll + row < n; ++row) {
         const int i = scroll + row;
-        const RECT item = { r.left + 1, r.top + 1 + row * kItemH, r.right - 6, r.top + 1 + (row + 1) * kItemH };
+        const RECT item = { r.left + 1, r.top + 1 + row * ih, r.right - 6, r.top + 1 + (row + 1) * ih };
         const bool hover = Hovered(item);
         if (i == selected)  Gfx::Fill(item, Gfx::Rgb(Active));
         else if (hover)     Gfx::Fill(item, Gfx::Rgb(Hover));
-        Gfx::Text(items[i].c_str(), RECT{ item.left + 6, item.top, item.right, item.bottom },
+        int textX = item.left + 6;
+        if (drawIcon) {
+            const RECT box = { item.left + 3, item.top + 2, item.left + 3 + (ih - 4), item.bottom - 2 };
+            drawIcon(i, box);
+            textX = box.right + 8;
+        }
+        Gfx::Text(items[i].c_str(), RECT{ textX, item.top, item.right, item.bottom },
                   Font - 1, Text, DT_LEFT | DT_END_ELLIPSIS);
         if (hover && g_mouse.clicked && i != selected) { selected = i; changed = true; }
     }

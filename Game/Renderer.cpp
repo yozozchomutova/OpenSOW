@@ -8,6 +8,8 @@
 #include <volk.h>
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,7 +43,11 @@ struct Texture
 };
 
 struct Vertex { float x, y, u, v; Color c; };
-struct Batch { Texture* tex; Blend blend; UINT first, count; };
+enum { STENCIL_OFF, STENCIL_TEST, STENCIL_WRITE, STENCIL_KINDS };   // pipeline per kind
+struct Stencil { BYTE kind, cmp, write, ref; };
+inline bool operator==(const Stencil& a, const Stencil& b) { return !memcmp(&a, &b, sizeof a); }
+struct Batch { Texture* tex; Blend blend; Stencil st; UINT first, count; };
+struct DepthImage { VkImage img = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; Alloc mem; };
 struct Buffer { VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; void* map = nullptr; VkDeviceSize cap = 0; };
 struct Upload { Texture* t; std::vector<BYTE> px; int rowBytes; };   // rows tightly packed
 struct Capture { Texture* src; Texture* dst; };
@@ -70,7 +76,9 @@ static VkFence                  s_frameFence;
 static VkCommandPool            s_cmdPool;
 static VkCommandBuffer          s_cmd;
 static VkRenderPass             s_scenePass, s_swapPass;
-static VkPipeline               s_scenePipes[BLEND_COUNT], s_swapPipes[BLEND_COUNT];
+static VkPipeline               s_scenePipes[STENCIL_KINDS][BLEND_COUNT], s_swapPipes[BLEND_COUNT];
+static VkFormat                 s_stencilFormat;
+static DepthImage               s_stencil;           // scene masks
 static VkDescriptorSetLayout    s_setLayout;
 static VkPipelineLayout         s_pipeLayout;
 static VkShaderModule           s_vs, s_fs;
@@ -86,13 +94,16 @@ static std::string s_adapterName;
 static Texture* s_scene;                             // game-resolution frame, scaled at Present
 static VkFramebuffer s_sceneFb;
 static UINT s_overlayFrom = UINT_MAX;                // first overlay batch
+static float s_scale = 1.f;                          // SetWorldScale
 
 static std::vector<Vertex> s_verts;
 static std::vector<Batch>  s_batches;
+static Stencil s_test = { STENCIL_OFF, 0, 0, 0 };    // MaskTest
 struct SurfaceTex { Texture* tex = nullptr; bool pending = false; };
 
 static Texture* s_white;
-static std::unordered_map<SowFrame, Texture*>    s_sprites, s_masks;
+static std::unordered_map<SowFrame, Texture*>    s_sprites, s_masks, s_shapes;
+static std::unordered_map<SowFrame, std::vector<RECT>> s_maskRects;   // StampMask geometry
 static std::unordered_map<std::string, Texture*> s_texts;
 static std::unordered_map<const SowSurface*, SurfaceTex> s_surfaces;   // uploaded at Present
 static std::unordered_set<Texture*> s_live;          // textures holding GPU objects
@@ -328,6 +339,7 @@ static void ClearCaches()
 {
     DeleteAll(s_sprites);
     DeleteAll(s_masks);
+    DeleteAll(s_shapes);
     DeleteAll(s_texts);
     for (auto& it : s_surfaces) FreeTexture(it.second.tex);
     s_surfaces.clear();
@@ -345,9 +357,19 @@ static void DestroySwapViews()
     s_renderDone.clear();
 }
 
-static void DestroyPipes(VkPipeline* p)
+static void DestroyPipes(VkPipeline* p, int n = BLEND_COUNT)
 {
-    for (int i = 0; i < BLEND_COUNT; ++i) { vkDestroyPipeline(s_dev, p[i], NULL); p[i] = VK_NULL_HANDLE; }
+    for (int i = 0; i < n; ++i) { vkDestroyPipeline(s_dev, p[i], NULL); p[i] = VK_NULL_HANDLE; }
+}
+
+static void DestroyStencil()
+{
+    if (s_dev) {
+        vkDestroyImageView(s_dev, s_stencil.view, NULL);
+        vkDestroyImage(s_dev, s_stencil.img, NULL);
+        ReleaseMemory(s_stencil.mem);
+    }
+    s_stencil = DepthImage();
 }
 
 static void DestroySwapPass()
@@ -363,6 +385,7 @@ void Shutdown()
     s_verts.clear();
     s_batches.clear();
     s_overlayFrom = UINT_MAX;
+    s_test = { STENCIL_OFF, 0, 0, 0 };
     s_uploads.clear();
     s_captures.clear();
     if (s_dev) {
@@ -370,6 +393,7 @@ void Shutdown()
         vkDestroyFramebuffer(s_dev, s_sceneFb, NULL);
     }
     s_sceneFb = VK_NULL_HANDLE;
+    DestroyStencil();
     ClearCaches();
     DestroyAll(s_garbage);
     DestroyAll(s_garbageInFlight);
@@ -380,7 +404,7 @@ void Shutdown()
         DestroySwapViews();
         DestroySwapPass();
         vkDestroySwapchainKHR(s_dev, s_swap, NULL);
-        DestroyPipes(s_scenePipes);
+        DestroyPipes(&s_scenePipes[0][0], STENCIL_KINDS * BLEND_COUNT);
         vkDestroyRenderPass(s_dev, s_scenePass, NULL);
         vkDestroyPipelineLayout(s_dev, s_pipeLayout, NULL);
         vkDestroyDescriptorSetLayout(s_dev, s_setLayout, NULL);
@@ -506,7 +530,7 @@ static bool CreateInstance()
     return true;
 }
 
-// Hardware GPUs: discrete first, then integrated, virtual, other
+// Vulkan devices: discrete first, then integrated, virtual, other, software
 static std::vector<VkPhysicalDevice> HardwareGpus()
 {
     std::vector<VkPhysicalDevice> out;
@@ -517,7 +541,8 @@ static std::vector<VkPhysicalDevice> HardwareGpus()
     vkEnumeratePhysicalDevices(s_inst, &n, all.data());
     all.resize(n);
     static const VkPhysicalDeviceType kOrder[] = { VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
-        VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, VK_PHYSICAL_DEVICE_TYPE_OTHER };
+        VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, VK_PHYSICAL_DEVICE_TYPE_OTHER,
+        VK_PHYSICAL_DEVICE_TYPE_CPU };                // software (lavapipe, VMs) last
     for (VkPhysicalDeviceType type : kOrder)
         for (VkPhysicalDevice g : all) {
             VkPhysicalDeviceProperties p;
@@ -568,28 +593,43 @@ static bool PickQueue(VkPhysicalDevice g)
     return false;
 }
 
-static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sampledAfter)
+// stencil: a cleared stencil attachment, not stored (VK_FORMAT_UNDEFINED = none)
+static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sampledAfter, VkFormat stencil = VK_FORMAT_UNDEFINED)
 {
-    VkAttachmentDescription at = {};
-    at.format = fmt;
-    at.samples = VK_SAMPLE_COUNT_1_BIT;
-    at.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    at.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    at.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    at.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    at.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    at.finalLayout = finalLayout;
+    VkAttachmentDescription at[2] = {};
+    at[0].format = fmt;
+    at[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    at[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    at[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    at[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    at[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    at[0].finalLayout = finalLayout;
+    at[1].format = stencil;
+    at[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    at[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    at[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    at[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    at[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    at[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const bool hasStencil = stencil != VK_FORMAT_UNDEFINED;
     VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkAttachmentReference dsRef = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     VkSubpassDescription sp = {};
     sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sp.colorAttachmentCount = 1;
     sp.pColorAttachments = &ref;
+    sp.pDepthStencilAttachment = hasStencil ? &dsRef : NULL;
+    const VkPipelineStageFlags tests = hasStencil ?
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0;
     VkSubpassDependency dep[2] = {};
     dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;         // earlier sampling / acquire before writing
     dep[0].dstSubpass = 0;
-    dep[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | tests;
+    dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | tests;
+    dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        (hasStencil ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
     dep[1].srcSubpass = 0;                           // writes before later sampling
     dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
     dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -597,8 +637,8 @@ static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sam
     dep[1].dstStageMask = sampledAfter ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
     dep[1].dstAccessMask = sampledAfter ? VK_ACCESS_SHADER_READ_BIT : 0;
     VkRenderPassCreateInfo ri = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
-    ri.attachmentCount = 1;
-    ri.pAttachments = &at;
+    ri.attachmentCount = hasStencil ? 2 : 1;
+    ri.pAttachments = at;
     ri.subpassCount = 1;
     ri.pSubpasses = &sp;
     ri.dependencyCount = 2;
@@ -607,8 +647,8 @@ static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sam
     return Ok(vkCreateRenderPass(s_dev, &ri, NULL, &pass)) ? pass : VK_NULL_HANDLE;
 }
 
-// One pipeline per blend mode
-static bool CreatePipelines(VkRenderPass pass, VkPipeline* out)
+// One pipeline per blend mode; stencil = STENCIL_* kind, -1 for a pass without stencil
+static bool CreatePipelines(VkRenderPass pass, VkPipeline* out, int stencil = -1)
 {
     VkPipelineShaderStageCreateInfo st[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
                                               { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
@@ -640,10 +680,20 @@ static bool CreatePipelines(VkRenderPass pass, VkPipeline* out)
     VkPipelineColorBlendStateCreateInfo cb = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
-    const VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    // masks and reference are set per batch
+    const VkDynamicState dyn[5] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+                                    VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE };
     VkPipelineDynamicStateCreateInfo ds = { VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    ds.dynamicStateCount = 2;
+    ds.dynamicStateCount = stencil < 0 ? 2 : 5;
     ds.pDynamicStates = dyn;
+    VkStencilOpState so = {};
+    so.failOp = so.depthFailOp = VK_STENCIL_OP_KEEP;
+    so.passOp = stencil == STENCIL_WRITE ? VK_STENCIL_OP_REPLACE : VK_STENCIL_OP_KEEP;
+    so.compareOp = stencil == STENCIL_TEST ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_ALWAYS;
+    VkPipelineDepthStencilStateCreateInfo dss = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    dss.stencilTestEnable = stencil > STENCIL_OFF;
+    dss.front = dss.back = so;
+    dss.maxDepthBounds = 1.f;
     VkGraphicsPipelineCreateInfo pi = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     pi.stageCount = 2;
     pi.pStages = st;
@@ -653,6 +703,7 @@ static bool CreatePipelines(VkRenderPass pass, VkPipeline* out)
     pi.pRasterizationState = &rs;
     pi.pMultisampleState = &ms;
     pi.pColorBlendState = &cb;
+    pi.pDepthStencilState = stencil < 0 ? NULL : &dss;
     pi.pDynamicState = &ds;
     pi.layout = s_pipeLayout;
     pi.renderPass = pass;
@@ -662,7 +713,8 @@ static bool CreatePipelines(VkRenderPass pass, VkPipeline* out)
         ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = i >= BLEND_ADD ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ba.colorBlendOp = i == BLEND_SUB ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
         ba.alphaBlendOp = VK_BLEND_OP_ADD;
-        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        ba.colorWriteMask = stencil == STENCIL_WRITE ? 0 :   // stamps touch the stencil only
+            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         if (!Ok(vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, &pi, NULL, &out[i]))) {
             out[i] = VK_NULL_HANDLE;
             return false;
@@ -758,8 +810,18 @@ static bool CreateDevice(SDL_Window* window)
         !Ok(vkCreateShaderModule(s_dev, &vsi, NULL, &s_vs)) || !Ok(vkCreateShaderModule(s_dev, &fsi, NULL, &s_fs)))
         return false;
 
-    s_scenePass = CreatePass(kSceneFormat, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
-    if (!s_scenePass || !CreatePipelines(s_scenePass, s_scenePipes)) return false;
+    // stencil for the scene masks: the smallest format the GPU renders to
+    s_stencilFormat = VK_FORMAT_UNDEFINED;
+    for (VkFormat f : { VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT }) {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(s_gpu, f, &fp);
+        if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) { s_stencilFormat = f; break; }
+    }
+    if (s_stencilFormat == VK_FORMAT_UNDEFINED) return false;
+    s_scenePass = CreatePass(kSceneFormat, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true, s_stencilFormat);
+    if (!s_scenePass) return false;
+    for (int k = 0; k < STENCIL_KINDS; ++k)
+        if (!CreatePipelines(s_scenePass, s_scenePipes[k], k)) return false;
 
     const DWORD white = 0xFFFFFFFF;
     s_white = CreateTextureBGRA(&white, 1, 1);
@@ -976,9 +1038,11 @@ Color Rgb565(WORD c)
 }
 
 // RLE frame (format in Sprites.h) -> BGRA, skipped runs transparent.
-// Masks carry no pixel data: copied runs become white.
-static Texture* DecodeFrame(SowFrame f, bool mask)
+// FRAME_MASK carries no pixel data, FRAME_SHAPE ignores it: copied runs become white.
+enum { FRAME_SPRITE, FRAME_MASK, FRAME_SHAPE };
+static Texture* DecodeFrame(SowFrame f, int mode)
 {
+    const bool white = mode != FRAME_SPRITE, data = mode != FRAME_MASK;
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
     const int w = (WORD)hd->w + 1, h = (WORD)hd->h;
     std::vector<DWORD> px((size_t)w * h, 0);
@@ -993,29 +1057,69 @@ static Texture* DecodeFrame(SowFrame f, bool mask)
             if (type == 0) { x += n; continue; }
             for (int k = 0; k < n; ++k)
                 if ((unsigned)(x + k) < (unsigned)w)
-                    px[(size_t)y * w + x + k] = mask ? 0xFFFFFFFF : Rgb565ToBgra(d[i + k]);
-            if (!mask) i += n;
+                    px[(size_t)y * w + x + k] = white ? 0xFFFFFFFF : Rgb565ToBgra(d[i + k]);
+            if (data) i += n;
             x += n;
         }
     }
     return CreateTextureBGRA(px.data(), w, h);
 }
 
-static Texture* CachedFrame(std::unordered_map<SowFrame, Texture*>& cache, SowFrame f, bool mask)
+static Texture* CachedFrame(std::unordered_map<SowFrame, Texture*>& cache, SowFrame f, int mode)
 {
     if (!f || !s_dev) return nullptr;
     auto it = cache.find(f);
     if (it != cache.end()) return it->second;
-    return cache[f] = DecodeFrame(f, mask);
+    return cache[f] = DecodeFrame(f, mode);
 }
 
-Texture* SpriteTexture(SowFrame f) { return CachedFrame(s_sprites, f, false); }
-Texture* MaskTexture(SowFrame f)   { return CachedFrame(s_masks, f, true); }
+Texture* SpriteTexture(SowFrame f) { return CachedFrame(s_sprites, f, FRAME_SPRITE); }
+Texture* MaskTexture(SowFrame f)   { return CachedFrame(s_masks, f, FRAME_MASK); }
+Texture* ShapeTexture(SowFrame f)  { return CachedFrame(s_shapes, f, FRAME_SHAPE); }
 
 void ForgetSprites()
 {
     DeleteAll(s_sprites);
     DeleteAll(s_masks);
+    DeleteAll(s_shapes);
+    s_maskRects.clear();
+}
+
+// Copy runs of a pixel-less frame as rectangles; equal runs of following rows are merged
+static const std::vector<RECT>& MaskRects(SowFrame f)
+{
+    auto it = s_maskRects.find(f);
+    if (it != s_maskRects.end()) return it->second;
+    std::vector<RECT>& out = s_maskRects[f];
+    const SowFrameHeader* hd = (const SowFrameHeader*)f;
+    const int h = (WORD)hd->h;
+    const WORD* d = (const WORD*)f;
+    const WORD* rowOfs = (const WORD*)(f + 0x10);
+    std::vector<RECT> open, next;                    // rectangles reaching the previous row
+    for (int y = 0; y < h; ++y) {
+        DWORD i = (DWORD)rowOfs[y * 2] | ((DWORD)rowOfs[y * 2 + 1] << 16);
+        int segs = d[i], type = d[i + 1], x = 0;
+        i += 2;
+        size_t j = 0;
+        next.clear();
+        for (int s = 0; s < segs && type <= 1; ++s, type ^= 1) {
+            const int n = type ? max((int)(short)d[i], 0) : d[i];
+            ++i;
+            if (type == 1 && n > 0) {
+                while (j < open.size() && open[j].left < x) out.push_back(open[j++]);
+                if (j < open.size() && open[j].left == x && open[j].right == x + n) {
+                    next.push_back(open[j++]);
+                    next.back().bottom = y + 1;
+                } else
+                    next.push_back(RECT{ x, y, x + n, y + 1 });
+            }
+            x += n;
+        }
+        out.insert(out.end(), open.begin() + j, open.end());
+        open.swap(next);
+    }
+    out.insert(out.end(), open.begin(), open.end());
+    return out;
 }
 
 void ForgetSurface(const SowSurface* s)
@@ -1144,22 +1248,63 @@ void GlowText(const char* text, const RECT& r, int fontH, COLORREF color, COLORR
 
 bool HasDraws() { return !s_batches.empty(); }
 
+// Six vertices already pushed at the end of s_verts join the queue
+static void Queue(Texture* t, Blend blend, const Stencil& st)
+{
+    const UINT first = (UINT)s_verts.size() - 6;
+    if (!s_batches.empty() && s_batches.size() != s_overlayFrom &&
+        s_batches.back().tex == t && s_batches.back().blend == blend && s_batches.back().st == st)
+        s_batches.back().count += 6;
+    else
+        s_batches.push_back({ t, blend, st, first, 6 });
+}
+
+static void PushQuad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, Color c)
+{
+    x0 *= s_scale; y0 *= s_scale; x1 *= s_scale; y1 *= s_scale;
+    s_verts.insert(s_verts.end(), {
+        { x0, y0, u0, v0, c }, { x1, y0, u1, v0, c }, { x0, y1, u0, v1, c },
+        { x0, y1, u0, v1, c }, { x1, y0, u1, v0, c }, { x1, y1, u1, v1, c } });
+}
+
 void Draw(Texture* t, const RECT& d, const RECT* src, Color c, Blend blend)
 {
     if (!IsValid(t)) return;
     RECT s = src ? *src : RECT{ 0, 0, t->w, t->h };
-    const float u0 = (float)s.left / t->w, v0 = (float)s.top / t->h;
-    const float u1 = (float)s.right / t->w, v1 = (float)s.bottom / t->h;
-    const float x0 = (float)d.left, y0 = (float)d.top, x1 = (float)d.right, y1 = (float)d.bottom;
-    const UINT first = (UINT)s_verts.size();
+    PushQuad((float)d.left, (float)d.top, (float)d.right, (float)d.bottom,
+             (float)s.left / t->w, (float)s.top / t->h, (float)s.right / t->w, (float)s.bottom / t->h, c);
+    Queue(t, blend, s_test);
+}
+
+void Line(int x0, int y0, int x1, int y1, Color c, float width, Blend b)
+{
+    if (!IsValid(s_white)) return;
+    float dx = (float)(x1 - x0), dy = (float)(y1 - y0);
+    const float len = sqrtf(dx * dx + dy * dy);
+    if (len > 0.f) { dx /= len; dy /= len; } else dx = 1.f;
+    // half a pixel past both ends, width across
+    const float ax = x0 + .5f - dx * .5f, ay = y0 + .5f - dy * .5f;
+    const float bx = x1 + .5f + dx * .5f, by = y1 + .5f + dy * .5f;
+    const float nx = -dy * width * .5f, ny = dx * width * .5f, k = s_scale;
     s_verts.insert(s_verts.end(), {
-        { x0, y0, u0, v0, c }, { x1, y0, u1, v0, c }, { x0, y1, u0, v1, c },
-        { x0, y1, u0, v1, c }, { x1, y0, u1, v0, c }, { x1, y1, u1, v1, c } });
-    if (!s_batches.empty() && s_batches.size() != s_overlayFrom &&
-        s_batches.back().tex == t && s_batches.back().blend == blend)
-        s_batches.back().count += 6;
-    else
-        s_batches.push_back({ t, blend, first, 6 });
+        { (ax + nx) * k, (ay + ny) * k, 0, 0, c }, { (bx + nx) * k, (by + ny) * k, 0, 0, c }, { (ax - nx) * k, (ay - ny) * k, 0, 0, c },
+        { (ax - nx) * k, (ay - ny) * k, 0, 0, c }, { (bx + nx) * k, (by + ny) * k, 0, 0, c }, { (bx - nx) * k, (by - ny) * k, 0, 0, c } });
+    Queue(s_white, b, s_test);
+}
+
+void MaskTest(int bits, int value)
+{
+    s_test = bits ? Stencil{ STENCIL_TEST, (BYTE)bits, 0, (BYTE)value } : Stencil{ STENCIL_OFF, 0, 0, 0 };
+}
+
+void StampMask(SowFrame f, int left, int top, int bits, bool set)
+{
+    if (!f || !bits || !IsValid(s_white)) return;
+    const Stencil st = { STENCIL_WRITE, 0, (BYTE)bits, (BYTE)(set ? bits : 0) };
+    for (const RECT& r : MaskRects(f)) {
+        PushQuad((float)(left + r.left), (float)(top + r.top), (float)(left + r.right), (float)(top + r.bottom), 0, 0, 0, 0, White);
+        Queue(s_white, BLEND_OPAQUE, st);
+    }
 }
 
 void Fill(const RECT& dst, Color c, Blend b) { Draw(s_white, dst, nullptr, c, b); }
@@ -1179,6 +1324,13 @@ void DrawSprite(SowFrame f, int x, int y, Color tint, Blend b)
 void DrawMask(SowFrame f, int left, int top, Color c, Blend b)
 {
     DrawFrame(MaskTexture(f), f, left, top, c, b);
+}
+
+void DrawShape(SowFrame f, int x, int y, Color c, Blend b)
+{
+    if (!f) return;
+    const SowFrameHeader* hd = (const SowFrameHeader*)f;
+    DrawFrame(ShapeTexture(f), f, x - hd->hotX, y - hd->hotY, c, b);
 }
 
 void DrawSurface(const SowSurface* s, const RECT* dst, Blend b)
@@ -1215,8 +1367,11 @@ void Scanlines(int first, Color c, Blend b)
     for (int y = first; y < g_screenH; y += 2) Fill(RECT{ 0, y, g_screenW, y + 1 }, c, b);
 }
 
+void SetWorldScale(float s) { s_scale = s > 0.f ? s : 1.f; }
+
 void BeginOverlay()
 {
+    s_scale = 1.f;
     if (s_overlayFrom == UINT_MAX) s_overlayFrom = (UINT)s_batches.size();
 }
 
@@ -1229,9 +1384,86 @@ Texture* CaptureScene()
     return t;
 }
 
+// One-off copy of the scene into a host buffer, waited for
+bool ReadScene(std::vector<WORD>& px, int& w, int& h)
+{
+    if (!IsValid(s_scene) || !s_scene->ready) return false;
+    if (!Ok(vkWaitForFences(s_dev, 1, &s_frameFence, VK_TRUE, UINT64_MAX))) return false;
+    w = s_scene->w; h = s_scene->h;
+    Buffer rb;
+    if (!EnsureBuffer(rb, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return false;
+    vkResetCommandBuffer(s_cmd, 0);
+    VkCommandBufferBeginInfo cbi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(s_cmd, &cbi);
+    const VkImageMemoryBarrier pre = Barrier(s_scene->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, NULL, 0, NULL, 1, &pre);
+    VkBufferImageCopy reg = {};
+    reg.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    reg.imageExtent = { (uint32_t)w, (uint32_t)h, 1 };
+    vkCmdCopyImageToBuffer(s_cmd, s_scene->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb.buf, 1, &reg);
+    const VkImageMemoryBarrier post = Barrier(s_scene->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
+    VkBufferMemoryBarrier host = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+    host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    host.srcQueueFamilyIndex = host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    host.buffer = rb.buf;
+    host.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 0, NULL, 1, &host, 1, &post);
+    vkEndCommandBuffer(s_cmd);
+    VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &s_cmd;
+    vkResetFences(s_dev, 1, &s_frameFence);
+    const bool ok = Ok(vkQueueSubmit(s_queue, 1, &si, s_frameFence)) &&
+                    Ok(vkWaitForFences(s_dev, 1, &s_frameFence, VK_TRUE, UINT64_MAX));
+    if (ok) {
+        px.resize((size_t)w * h);
+        const DWORD* src = (const DWORD*)rb.map;     // BGRA
+        for (size_t i = 0; i < px.size(); ++i) {
+            const DWORD c = src[i];
+            px[i] = (WORD)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
+        }
+    }
+    FreeBuffer(rb);
+    if (!ok) Shutdown();                             // device lost: recreated at the next Present
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Present
 // ---------------------------------------------------------------------------
+
+// The scene masks' stencil image
+static bool CreateStencil(int w, int h)
+{
+    VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = s_stencilFormat;
+    ii.extent = { (uint32_t)w, (uint32_t)h, 1 };
+    ii.mipLevels = 1;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!Ok(vkCreateImage(s_dev, &ii, NULL, &s_stencil.img))) { s_stencil.img = VK_NULL_HANDLE; return false; }
+    if (!BindImageMemory(s_stencil.img, s_stencil.mem)) return false;
+    VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vi.image = s_stencil.img;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = s_stencilFormat;
+    vi.subresourceRange = { (VkImageAspectFlags)(s_stencilFormat == VK_FORMAT_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT :
+                            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT), 0, 1, 0, 1 };
+    if (!Ok(vkCreateImageView(s_dev, &vi, NULL, &s_stencil.view))) { s_stencil.view = VK_NULL_HANDLE; return false; }
+    return true;
+}
 
 static bool EnsureScene(int w, int h)
 {
@@ -1239,12 +1471,19 @@ static bool EnsureScene(int w, int h)
     vkDestroyFramebuffer(s_dev, s_sceneFb, NULL);    // previous frame is done
     s_sceneFb = VK_NULL_HANDLE;
     FreeTexture(s_scene);
+    DestroyStencil();
     s_scene = NewImage(w, h, kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!s_scene) return false;
+    if (!CreateStencil(w, h)) {
+        DestroyStencil();
+        FreeTexture(s_scene);
+        return false;
+    }
+    const VkImageView views[2] = { s_scene->view, s_stencil.view };
     VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
     fi.renderPass = s_scenePass;
-    fi.attachmentCount = 1;
-    fi.pAttachments = &s_scene->view;
+    fi.attachmentCount = 2;
+    fi.pAttachments = views;
     fi.width = (uint32_t)w;
     fi.height = (uint32_t)h;
     fi.layers = 1;
@@ -1329,14 +1568,14 @@ static void RecordCaptures()
 
 static void BeginPass(VkRenderPass pass, VkFramebuffer fb, VkExtent2D ext)
 {
-    VkClearValue black = {};
-    black.color.float32[3] = 1.f;
+    VkClearValue clear[2] = {};                      // black, stencil 0
+    clear[0].color.float32[3] = 1.f;
     VkRenderPassBeginInfo bi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     bi.renderPass = pass;
     bi.framebuffer = fb;
     bi.renderArea.extent = ext;
-    bi.clearValueCount = 1;
-    bi.pClearValues = &black;
+    bi.clearValueCount = pass == s_scenePass ? 2 : 1;
+    bi.pClearValues = clear;
     vkCmdBeginRenderPass(s_cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
 }
 
@@ -1348,15 +1587,24 @@ static void SetViewport(float x, float y, float w, float h, VkExtent2D fb)
     vkCmdSetScissor(s_cmd, 0, 1, &sc);
 }
 
-static void DrawBatches(size_t from, size_t to, const VkPipeline* pipes)
+// scene: the stencil kinds' pipelines and masks, else the swapchain's (no stencil)
+static void DrawBatches(size_t from, size_t to, bool scene)
 {
-    int bound = -1;
+    VkPipeline bound = VK_NULL_HANDLE;
+    int cmp = -1, write = -1, ref = -1;
     for (size_t i = from; i < to; ++i) {
         const Batch& b = s_batches[i];
         if (!b.tex->ready) continue;
-        if (b.blend != bound) {
-            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[b.blend]);
-            bound = b.blend;
+        const VkPipeline p = scene ? s_scenePipes[b.st.kind][b.blend] : s_swapPipes[b.blend];
+        if (p != bound) {
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+            bound = p;
+        }
+        if (scene) {
+            const VkStencilFaceFlags face = VK_STENCIL_FACE_FRONT_AND_BACK;
+            if (b.st.cmp != cmp)     vkCmdSetStencilCompareMask(s_cmd, face, cmp = b.st.cmp);
+            if (b.st.write != write) vkCmdSetStencilWriteMask(s_cmd, face, write = b.st.write);
+            if (b.st.ref != ref)     vkCmdSetStencilReference(s_cmd, face, ref = b.st.ref);
         }
         vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &b.tex->set, 0, NULL);
         vkCmdDraw(s_cmd, b.count, 1, b.first, 0);
@@ -1374,7 +1622,7 @@ static bool Lost()
 bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval)
 {
     s_lastVsynced = false;
-    struct Clear { ~Clear() { s_verts.clear(); s_batches.clear(); s_overlayFrom = UINT_MAX; } } clearQueue;
+    struct Clear { ~Clear() { s_verts.clear(); s_batches.clear(); s_overlayFrom = UINT_MAX; s_scale = 1.f; MaskTest(0, 0); } } clearQueue;
     if (!s_dev && (!s_window || !Init(s_window))) return false;
     const int cw = client.right - client.left, ch = client.bottom - client.top;
     if (cw <= 0 || ch <= 0) return true;             // minimised
@@ -1421,7 +1669,7 @@ bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval
         const VkExtent2D sceneExt = { (uint32_t)w, (uint32_t)h };
         BeginPass(s_scenePass, s_sceneFb, sceneExt);
         SetViewport(0, 0, fw, fh, sceneExt);
-        DrawBatches(0, sceneEnd, s_scenePipes);
+        DrawBatches(0, sceneEnd, true);
         vkCmdEndRenderPass(s_cmd);
         s_scene->ready = true;
 
@@ -1431,7 +1679,7 @@ bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval
         vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_swapPipes[BLEND_OPAQUE]);
         vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &s_scene->set, 0, NULL);
         vkCmdDraw(s_cmd, 6, 1, blit, 0);
-        DrawBatches(sceneEnd, s_batches.size(), s_swapPipes);
+        DrawBatches(sceneEnd, s_batches.size(), false);
         vkCmdEndRenderPass(s_cmd);
     } else {
         BeginPass(s_swapPass, s_swapFbs[image], s_swapExtent);   // black

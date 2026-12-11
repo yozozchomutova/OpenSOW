@@ -74,10 +74,9 @@ static void DrawLoading()
     if (Gfx::IsValid(s_bg)) Gfx::DrawImage(s_bg, full, false);
     else Gfx::Fill(full, black, Gfx::BLEND_OPAQUE);
     if (!g_loadingBar) return;
-    const RECT stage = { 8 * W / 640, 0x1A8 * H / 480, W - 8 * W / 640, 0x1D0 * H / 480 };
-    const RECT detail = { stage.left, 0x1D8 * H / 480, stage.right, 0x1F0 * H / 480 };
-    Gfx::Fill(RECT{ 0, stage.top, W, stage.bottom }, black, Gfx::BLEND_OPAQUE);
-    Gfx::Fill(RECT{ 0, detail.top, W, detail.bottom }, black, Gfx::BLEND_OPAQUE);
+    // both lines sit above the bar now (detail used to land past the bottom of the screen)
+    const RECT stage = { 8 * W / 640, 0x1A0 * H / 480, W - 8 * W / 640, 0x1C0 * H / 480 };
+    const RECT detail = { stage.left, 0x1C0 * H / 480, stage.right, 0x1D0 * H / 480 };
     Gfx::Text(s_stage.c_str(), stage, MulDiv(28, H, 480), RGB(255, 255, 255), DT_CENTER | DT_END_ELLIPSIS);
     Gfx::Text(s_detail.c_str(), detail, MulDiv(16, H, 480), RGB(180, 180, 180), DT_CENTER | DT_END_ELLIPSIS);
     // the original byte scale (640 * 40347), over the whole screen width
@@ -169,6 +168,12 @@ static bool LoadAllSprites()
 #undef SPRITE_SET
 #undef SPRITE_SET_DETAIL
     return true;
+}
+
+bool LoadGameSprites()
+{
+    g_loadingBar = false;                              // nothing drawn
+    return LoadAllSprites() && LoadBuildingSprites(1);
 }
 
 bool LoadingScreen_StateHandler()

@@ -607,14 +607,9 @@ void DrawAirStrikeMarkers()
     const int p = g_curProfile;
     if ((unsigned)p >= 3 || s_airQueue[p].empty()) return;
     const SowFrame f = g_sprCursor[CURSOR_AIR * 8 + (g_cursorFrame & 7)];
-    if (!f) return;
-    WORD* bits; int pitch; SurfaceDesc sd;
-    if (!g_pBackBuffer) return;
-    memset(&sd, 0, sizeof sd);
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    bits = (WORD*)sd.lpSurface;  pitch = sd.lPitch / 2;
-    for (const AirStrikeOrder& o : s_airQueue[p]) DrawSprite(o.x, o.y, false, f, bits, pitch);
-    g_pBackBuffer->Unlock();
+    ScreenLock sc;
+    if (!f || !sc.ok) return;
+    for (const AirStrikeOrder& o : s_airQueue[p]) DrawSprite(o.x, o.y, false, f, sc.bits, sc.pitch);
 }
 
 void UpdateAircraft(int p)
@@ -638,32 +633,21 @@ void UpdateAirEffects()
     }
 }
 
-static bool LockBack(WORD*& bits, int& pitch, SurfaceDesc& sd)
-{
-    if (!g_pBackBuffer) return false;
-    memset(&sd, 0, sizeof sd);
-    if (!g_pBackBuffer->Lock(&sd)) return false;
-    bits = (WORD*)sd.lpSurface;
-    pitch = sd.lPitch / 2;
-    return true;
-}
-
 void DrawAircraftShadows()
 {
-    WORD* bits; int pitch; SurfaceDesc sd;
-    if (!LockBack(bits, pitch, sd)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
     for (int p = 0; p < 3; ++p)
         for (int i = 0; i < g_aircraftCount[p]; ++i)
-            if (CAircraft* a = g_aircraft[p][i]) a->DrawShadow(bits, pitch);
-    g_pBackBuffer->Unlock();
+            if (CAircraft* a = g_aircraft[p][i]) a->DrawShadow(sc.bits, sc.pitch);
 }
 
 // clear +0x30, then repeatedly the undrawn one with the smallest
 // y (< 5000) is drawn; then the air effects
 void DrawAircraft()
 {
-    WORD* bits; int pitch; SurfaceDesc sd;
-    if (!LockBack(bits, pitch, sd)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
     for (int p = 0; p < 3; ++p)
         for (int i = 0; i < g_aircraftCount[p]; ++i)
             if (CAircraft* a = g_aircraft[p][i]) a->m_drawn = false;
@@ -676,11 +660,10 @@ void DrawAircraft()
                 if (a && !a->m_drawn && a->m_y < bestY) { bestY = a->m_y; best = a; }
             }
         if (!best) break;
-        best->Draw(bits, pitch);
+        best->Draw(sc.bits, sc.pitch);
         best->m_drawn = true;
     }
-    for (CEffect* e : s_airEffects) e->Draw(bits, pitch);
-    g_pBackBuffer->Unlock();
+    for (CEffect* e : s_airEffects) e->Draw(sc.bits, sc.pitch);
 }
 
 void FreeAircraft()
@@ -821,18 +804,16 @@ void UpdateClouds()
 
 void DrawCloudShadows()
 {
-    WORD* bits; int pitch; SurfaceDesc sd;
-    if (g_clouds.empty() || !LockBack(bits, pitch, sd)) return;
-    for (CCloud* c : g_clouds) c->DrawShadow(bits, pitch);
-    g_pBackBuffer->Unlock();
+    if (g_clouds.empty()) return;
+    ScreenLock sc;
+    if (sc.ok) for (CCloud* c : g_clouds) c->DrawShadow(sc.bits, sc.pitch);
 }
 
 void DrawClouds()
 {
-    WORD* bits; int pitch; SurfaceDesc sd;
-    if (g_clouds.empty() || !LockBack(bits, pitch, sd)) return;
-    for (CCloud* c : g_clouds) c->Draw(bits, pitch);
-    g_pBackBuffer->Unlock();
+    if (g_clouds.empty()) return;
+    ScreenLock sc;
+    if (sc.ok) for (CCloud* c : g_clouds) c->Draw(sc.bits, sc.pitch);
 }
 
 void FreeClouds()

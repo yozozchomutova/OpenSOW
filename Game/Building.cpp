@@ -97,6 +97,31 @@ const char* BuildingFootprint(int type, int* w, int* h)
     return FootprintMask(type);
 }
 
+SowFrame BuildingPreviewSprite(int type, int player, int* offX, int* offY)
+{
+    const BuildingDef* d = FindDef(type);
+    if (!d || d->kind < 0 || d->kind >= BUILD_KINDS) return nullptr;
+    // state 3 = working; neutral: state 6, the last (white) frame of the blue set
+    const int f = player == 2 ? d->range[6] : d->range[3];
+    if (f < 0 || f >= 30) return nullptr;
+    *offX = d->offX;
+    *offY = d->offY;
+    return (player == 1 ? g_buildGreen : g_buildBlue)[d->kind][f];
+}
+
+int SentryTurretType(int type, int* dy)
+{
+    *dy = (type == 28 || type == 29) ? 1 : 0;
+    switch (type) {
+    case 25: return 0x6D;
+    case 26: return 0x6E;
+    case 27: return 0x6F;
+    case 28: return 0x70;
+    case 29: return 0x71;
+    }
+    return 0;
+}
+
 CBuilding::CBuilding()
 {
     memset(&m_cx, 0, (BYTE*)(&m_144 + 1) - (BYTE*)&m_cx);
@@ -848,11 +873,8 @@ void RespawnAdvancers()
 // ===========================================================================
 void DrawBuildings()
 {
-    if (!g_pBackBuffer) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    int pitch = sd.lPitch / 2;
+    ScreenLock sc;
+    if (!sc.ok) return;
     // NOT original order: the sentry bases (types 25..29) first, so a building
     // placed before a neighbouring tower is never covered by the tower's base;
     // then the other buildings in list order
@@ -861,16 +883,15 @@ void DrawBuildings()
             for (int i = 0; i < g_buildingCount[p]; ++i)
                 if (CBuilding* b = g_buildings[p][i]) {
                     const bool sentry = b->m_type >= 25 && b->m_type <= 29;
-                    if (sentry == (pass == 0)) b->Draw(bits, pitch);
+                    if (sentry == (pass == 0)) b->Draw(sc.bits, sc.pitch);
                 }
-    g_pBackBuffer->Unlock();
 }
 
 // is called for every building after its sprite pass. The original
 // draws its selection graphic and invokes for the health indicator.
-void DrawBuildingSelection(SowSurface* s, int player)
+void DrawBuildingSelection(int player)
 {
-    if ((unsigned)player >= MAX_PLAYERS || !s) return;
+    if ((unsigned)player >= MAX_PLAYERS) return;
     for (int i = 0; i < g_buildingCount[player]; ++i) {
         CBuilding* b = g_buildings[player][i];
         if (!b || !b->m_selected[player] || b->m_destroyed) continue;

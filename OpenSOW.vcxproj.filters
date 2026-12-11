@@ -87,7 +87,22 @@
     <ClCompile Include="Game\NetworkLobby.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\NetGame.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\ServerGame.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\Main.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClInclude Include="Game\Net.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\NetGame.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\ServerGame.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\NetProtocol.h">

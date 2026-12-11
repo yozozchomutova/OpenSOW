@@ -13,6 +13,7 @@
 #include "SaveArchive.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
+#include "GameFrame.h"
 #include "LevelMap.h"
 #include "JpegLoader.h"
 #include "Sprites.h"
@@ -263,6 +264,7 @@ bool SaveGameSlot(const std::string& name, int slot)
 
 bool LoadGameSlot(int slot)
 {
+    theApp.GetGameFrame()->EndMenuCanvas();          // map setup needs the real screen size
     if (FreeDiskKB() < 2000)
         return FatalError("Error: you need more that 2MB free space on your harddisk!");
     SlotInfo si;
@@ -504,15 +506,24 @@ void CSaveLoadMenu::Draw()
 // ===========================================================================
 void CSaveLoadMenu::CaptureThumbnail()
 {
-    if (!g_pBackBuffer) return;
+    // the last GPU frame, else the back buffer
+    std::vector<WORD> scene;
+    int w = 0, h = 0, pitch = 0;
+    const WORD* bits = NULL;
     SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    const WORD* bits = (const WORD*)sd.lpSurface;
-    const int pitch = sd.lPitch / 2;
+    if (Gfx::Ready() && Gfx::ReadScene(scene, w, h)) {
+        bits = scene.data();
+        pitch = w;
+    } else if (g_pBackBuffer && g_pBackBuffer->Lock(&sd)) {
+        bits = (const WORD*)sd.lpSurface;
+        pitch = sd.lPitch / 2;
+        w = g_screenW; h = g_screenH;
+    } else
+        return;
     for (int r = 0; r < THUMB_H; ++r)
         for (int c = 0; c < THUMB_W; ++c)
-            m_thumb[r * THUMB_W + c] = (4 * r < g_screenH && 4 * c < g_screenW) ? bits[4 * r * pitch + 4 * c] : 0;
-    g_pBackBuffer->Unlock();
+            m_thumb[r * THUMB_W + c] = (4 * r < h && 4 * c < w) ? bits[4 * r * pitch + 4 * c] : 0;
+    if (scene.empty()) g_pBackBuffer->Unlock();
 }
 
 // ===========================================================================

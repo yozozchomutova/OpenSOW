@@ -21,6 +21,7 @@
 #include "KeyBindings.h"
 #include "TextUi.h"
 #include "Sprites.h"
+#include "NetGame.h"
 #include <vector>
 
 int g_research[3];
@@ -47,17 +48,6 @@ static bool RadarSetA(int land)
     switch (land) { case 1: case 2: case 6: case 9: case 11: case 12: case 14: case 16: case 20: return true; }
     return false;
 }
-
-static bool LockBack(WORD** bits, int* pitch)
-{
-    if (!g_pBackBuffer) return false;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return false;
-    *bits = (WORD*)sd.lpSurface;
-    *pitch = sd.lPitch / 2;
-    return true;
-}
-static void UnlockBack() { g_pBackBuffer->Unlock(); }
 
 // clipped blit in screen coordinates with
 // (x, y) = the frame's TOP-LEFT corner - unlike it ignores the hotspot
@@ -185,12 +175,10 @@ static void DrawEventBar(int player)
 {
     const std::vector<EventEntry>& v = s_eventBar[player].e;
     if (v.empty()) return;
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
-    //for (int i = (int)v.size() - 1; i >= 0; --i) TODO  SPRITE_SET(chinese_actionsit, "extras/chinese_actionsit", 30)
+    //ScreenLock sc;  TODO  SPRITE_SET(chinese_actionsit, "extras/chinese_actionsit", 30)
+    //for (int i = (int)v.size() - 1; i >= 0; --i)
         //if (v[i].frame >= 0 && v[i].frame < 30)
-            //DrawScreen(v[i].x, v[i].y + g_screenH, g_spr_chinese_actionsit[v[i].frame], bits, pitch);
-    UnlockBack();
+            //DrawScreen(v[i].x, v[i].y + g_screenH, g_spr_chinese_actionsit[v[i].frame], sc.bits, sc.pitch);
 }
 
 // ===========================================================================
@@ -232,7 +220,7 @@ extern BYTE g_70D710;                                  // time limit ran out
 static bool CheatSpawn(int type)
 {
     if (!((type >= 1 && type <= 15) || (type >= 40 && type <= 46))) return false;
-    const int cx = (g_scrollX + g_mouse.x) >> 5, cy = (g_scrollY + g_mouse.y) >> 5;
+    const int cx = MouseWorldX() >> 5, cy = MouseWorldY() >> 5;
     if ((unsigned)cx >= (unsigned)g_mapW || (unsigned)cy >= (unsigned)g_mapH) return false;
     const int i = cx * MAP_MAX + cy;
     if (g_gridGround1[i] || g_gridGround2[i]) return false;
@@ -243,7 +231,7 @@ static bool CheatSpawn(int type)
 static bool CheatBuild(int type)
 {
     CBuilding probe;
-    const int cx = (g_scrollX + g_mouse.x) >> 5, cy = (g_scrollY + g_mouse.y) >> 5;
+    const int cx = MouseWorldX() >> 5, cy = MouseWorldY() >> 5;
     if (!probe.Init(cx, cy, 0, type)) return false;
     if (cx < 0 || cy < 0 || cx + probe.m_w >= g_mapW || cy + probe.m_h >= g_mapH) return false;
     for (int x = cx; x < cx + probe.m_w; ++x)
@@ -292,7 +280,7 @@ void InGameChar(UINT ch)
     if (ch == '\r' && s_chatJustStarted) return;     // NOT original: the Enter that opened the line
     if (ch == 0x1B) { s_chatTyping = false; s_chatInput.clear(); return; }
     if (ch == '\r') {
-        if (g_prevSelection == -1) {                   // single player
+        if (g_prevSelection == -1 && !NetGame_Active()) {   // single player
             const int me = g_curProfile;
             if (me >= 0 && me < MAX_PLAYERS && ChatCheat(s_chatInput, me)) s_chatInput.clear();
         }
@@ -318,26 +306,33 @@ static void UpdateChatTimers()
     }
 }
 
+// colour '1' blue, '2' green, '0' server message; shown 720 ticks
+static void AddChatLine(char colour, const std::string& text)
+{
+    s_chatLines.insert(s_chatLines.begin(), std::string(1, colour) + text);
+    s_chatTimers.insert(s_chatTimers.begin(), 720);
+}
+
 static void DrawChat()
 {
     if (s_chatLines.empty() && !(s_chatTyping && !s_chatInput.empty())) return;
-    // the darkened boxes first (locked), then the GDI text
+    // the darkened boxes first, then the text
     struct Line { std::string text; int x, y; COLORREF c; };
     std::vector<Line> out;
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
     int max = 4;
     for (int i = 0; i < (int)s_chatLines.size() && i < max; ++i) {
         const std::string& l = s_chatLines[i];
         if ((int)l.size() <= 1) { ++max; continue; }
         const int y = 74 - 15 * i;
         int cx = Sans15Width(l);
-        DarkenRect(g_screenW / 2 - cx / 2, y, g_screenW / 2 + cx / 2, y + 15, bits, pitch);
+        DarkenRect(g_screenW / 2 - cx / 2, y, g_screenW / 2 + cx / 2, y + 15, sc.bits, sc.pitch);
         cx -= 6;
         Line t;
         t.text = l.substr(1);
         t.x = g_screenW / 2 - cx / 2;  t.y = y;
-        t.c = l[0] == '1' ? RGB(0x96, 0xC8, 0xFF) : RGB(0, 0xFF, 0);
+        t.c = l[0] == '1' ? RGB(0x96, 0xC8, 0xFF) : l[0] == '2' ? RGB(0, 0xFF, 0) : RGB(0xFF, 0xDC, 0x78);
         out.push_back(t);
     }
     std::string typing;
@@ -346,16 +341,15 @@ static void DrawChat()
         typing = s_chatInput;
         if (g_tickPhase % 60 <= 35) typing += "|";
         tcx = Sans15Width(s_chatInput + "|");
-        DarkenRect(15, g_screenH - 0x48, tcx + 0x19, g_screenH - 0x32, bits, pitch);
+        DarkenRect(15, g_screenH - 0x48, tcx + 0x19, g_screenH - 0x32, sc.bits, sc.pitch);
     }
-    UnlockBack();
-    if (!g_pBackBuffer) return;
+    SowSurface* s = ScreenSurface();
     for (size_t i = 0; i < out.size(); ++i) {
-        Font_TextOut(g_pBackBuffer, out[i].x + 1, out[i].y + 2, out[i].text.c_str(), Sans15(), RGB(0, 0, 0));
-        Font_TextOut(g_pBackBuffer, out[i].x, out[i].y + 1, out[i].text.c_str(), Sans15(), out[i].c);
+        Font_TextOut(s, out[i].x + 1, out[i].y + 2, out[i].text.c_str(), Sans15(), RGB(0, 0, 0));
+        Font_TextOut(s, out[i].x, out[i].y + 1, out[i].text.c_str(), Sans15(), out[i].c);
     }
     if (!typing.empty())
-        Font_TextOut(g_pBackBuffer, 0x14, g_screenH - 0x43, typing.c_str(), Sans15(), RGB(0xFF, 0xFF, 0xFF));
+        Font_TextOut(s, 0x14, g_screenH - 0x43, typing.c_str(), Sans15(), RGB(0xFF, 0xFF, 0xFF));
 }
 
 // ===========================================================================
@@ -375,13 +369,13 @@ static void DrawTooltip(int hover)
     else if (hover >= 1 && hover <= 0x73) s = kInfoName[hover];
     static const char* const kPrice[5] = { "  (200C)", "  (400C)", "  (600C)", "  (800C)", "  (1000C)" };
     if (hover >= HOVER_SENTRY && hover < HOVER_SENTRY + 5) s += kPrice[hover - HOVER_SENTRY];
-    if (!g_pBackBuffer) return;
     const SIZE sz = Font_TextSize(Courier14(), s.c_str());
     const int dx = (g_mouse.x < g_screenW / 2 ? 0x1E : -0x1E) - sz.cx;
     const int x = g_mouse.x + dx, y = g_mouse.y;
-    Font_TextOut(g_pBackBuffer, x, y, s.c_str(), Courier14(), RGB(0, 0, 0));
-    Font_TextOut(g_pBackBuffer, x + 2, y + 2, s.c_str(), Courier14(), RGB(0, 0, 0));
-    Font_TextOut(g_pBackBuffer, x + 1, y + 1, s.c_str(), Courier14(), RGB(0xFF, 0xFF, 0xFF));
+    SowSurface* bb = ScreenSurface();
+    Font_TextOut(bb, x, y, s.c_str(), Courier14(), RGB(0, 0, 0));
+    Font_TextOut(bb, x + 2, y + 2, s.c_str(), Courier14(), RGB(0, 0, 0));
+    Font_TextOut(bb, x + 1, y + 1, s.c_str(), Courier14(), RGB(0xFF, 0xFF, 0xFF));
 }
 
 // ===========================================================================
@@ -1167,20 +1161,14 @@ void CPlayerPanel::DrawMinimap(WORD* bits, int pitch)
     const WORD green = c565 ? 0x07E0 : 0x03E0;
     const WORD grey  = c565 ? 0x8410 : 0x4210;         // add it
 
-    auto put = [&](int x, int y, WORD c) {
-        if ((unsigned)x < (unsigned)g_screenW && (unsigned)y < (unsigned)g_screenH) bits[y * pitch + x] = c;
-    };
-    auto addPix = [&](int x, int y) {
-        if ((unsigned)x < (unsigned)g_screenW && (unsigned)y < (unsigned)g_screenH)
-            bits[y * pitch + x] = AddColor16(grey, bits[y * pitch + x]);
-    };
-
-    // the view: a rectangle of (screen / 32) cells at scroll / 32
-    int vw = g_screenW / 32 - 1;  if (g_screenW % 32) ++vw;
-    int vh = g_screenH / 32;      if (g_screenH % 32) ++vh;
+    // the view: a rectangle of (screen / 32) cells at scroll / 32, grey added
+    int vw = ViewW() / 32 - 1;  if (ViewW() % 32) ++vw;
+    int vh = ViewH() / 32;      if (ViewH() % 32) ++vh;
     const int vx = x0 + g_scrollX / 32, vy = y0 + g_scrollY / 32;
-    for (int i = 0; i < vh; ++i) { addPix(vx, vy + i); addPix(vx + vw, vy + i); }
-    for (int i = 0; i < vw - 1; ++i) { addPix(vx + 1 + i, vy); addPix(vx + 1 + i, vy + vh - 1); }
+    AddRect16(vx, vy, vx + 1, vy + vh, grey, bits, pitch);
+    AddRect16(vx + vw, vy, vx + vw + 1, vy + vh, grey, bits, pitch);
+    AddRect16(vx + 1, vy, vx + vw, vy + 1, grey, bits, pitch);
+    AddRect16(vx + 1, vy + vh - 1, vx + vw, vy + vh, grey, bits, pitch);
 
     // units: a 5-pixel cross, player 0 blue, player 1 green (player 2 isn't drawn)
     for (int p = 0; p < 2; ++p)
@@ -1189,7 +1177,8 @@ void CPlayerPanel::DrawMinimap(WORD* bits, int pitch)
             if (!u || u->m_dead) continue;
             const int x = x0 + ((unsigned)u->m_x >> 5), y = y0 + ((unsigned)u->m_y >> 5);
             const WORD c = p == 0 ? blue : green;
-            put(x, y - 1, c); put(x - 1, y, c); put(x, y, c); put(x + 1, y, c); put(x, y + 1, c);
+            FillRect16(x - 1, y, x + 2, y + 1, c, bits, pitch);
+            FillRect16(x, y - 1, x + 1, y + 2, c, bits, pitch);
         }
 
     // buildings: their footprint, shown 45 of every 60 ticks
@@ -1201,9 +1190,7 @@ void CPlayerPanel::DrawMinimap(WORD* bits, int pitch)
             CBuilding* b = GetBuilding(p, i);
             if (!b) continue;
             const WORD c = b->m_player == 0 ? blue : b->m_player == 1 ? green : white;
-            for (int cx = b->m_cx; cx < b->m_cx1; ++cx)
-                for (int cy = b->m_cy; cy < b->m_cy1; ++cy)
-                    put(x0 + cx, y0 + cy, c);
+            FillRect16(x0 + b->m_cx, y0 + b->m_cy, x0 + b->m_cx1, y0 + b->m_cy1, c, bits, pitch);
         }
 }
 
@@ -1263,12 +1250,7 @@ static void DrawLineBar(int x, int y, int value, bool rest, WORD* bits, int pitc
     static const WORD k555[2][4] = { { 0x6BF4, 0x4B0C, 0x3227, 0x1D63 }, { 0x5294, 0x318C, 0x294A, 0x1CE7 } };
     const WORD* c = (g_pixelFormat == 2 ? k565 : k555)[rest ? 1 : 0];
     const int x0 = rest ? x + value : x, x1 = rest ? x + 0x21 : x + value;
-    for (int r = 0; r < 4; ++r) {
-        const int yy = y + r;
-        if ((unsigned)yy >= (unsigned)g_screenH) continue;
-        for (int xx = max(x0, 0); xx < x1 && xx < g_screenW; ++xx)
-            bits[yy * pitch + xx] = c[r];
-    }
+    for (int r = 0; r < 4; ++r) FillRect16(x0, y + r, x1, y + r + 1, c[r], bits, pitch);
 }
 
 // ===========================================================================
@@ -1276,8 +1258,10 @@ static void DrawLineBar(int x, int y, int value, bool rest, WORD* bits, int pitc
 // ===========================================================================
 void CPlayerPanel::Draw()
 {
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
+    WORD* const bits = sc.bits;
+    const int pitch = sc.pitch;
     if (g_lastLevel && g_settings[m_player].radar) {   // player * 0x20
         m_radar.Draw(bits, pitch);
         DrawMinimap(bits, pitch);
@@ -1333,7 +1317,6 @@ void CPlayerPanel::Draw()
     }
     if (showCredits)  DrawCredits(3, 3, bits, pitch);
     if (showResearch) DrawResearch(showCredits ? 0x99 : 3, 3, bits, pitch);
-    UnlockBack();
 }
 
 // ===========================================================================
@@ -1347,35 +1330,50 @@ static void DrawTimeLimit()
     text = StrFormat("Limit %02d:%02d", g_70D718, g_70D714);
     const int x = g_screenW / 2 + 25;
 
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
-    DarkenRect(x - 2, 4, x + 83, 20, bits, pitch);
-    UnlockBack();
-
-    if (!g_pBackBuffer) return;
-    Font_TextOut(g_pBackBuffer, x + 2, 6, text.c_str(), Courier14(), RGB(0, 0, 0));
-    Font_TextOut(g_pBackBuffer, x + 1, 5, text.c_str(), Courier14(), RGB(255, 255, 255));
+    {
+        ScreenLock sc;
+        if (!sc.ok) return;
+        DarkenRect(x - 2, 4, x + 83, 20, sc.bits, sc.pitch);
+    }
+    SowSurface* s = ScreenSurface();
+    Font_TextOut(s, x + 2, 6, text.c_str(), Courier14(), RGB(0, 0, 0));
+    Font_TextOut(s, x + 1, 5, text.c_str(), Courier14(), RGB(255, 255, 255));
 }
 
 static void DrawShortcuts()
 {
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
     const int cx = g_screenW / 2, cy = g_screenH / 2;
     const int x0 = cx - 0xEB, y0 = cy - 0xD6, x1 = cx + 0xBE, y1 = cy + 0xC0;
-    DarkenRect(x0, y0, x1, y1, bits, pitch);
-    DrawSprite(g_scrollX + cx - 0x37, g_scrollY + cy - 0x22, false, g_spr_shortcuts[0], bits, pitch);
-    auto put = [&](int x, int y) {
-        if ((unsigned)x < (unsigned)g_screenW && (unsigned)y < (unsigned)g_screenH) bits[y * pitch + x] = 0;
-    };
-    for (int y = y0; y <= y1 - 1; ++y) { put(x0, y); put(x1 - 1, y); }   // x4
-    for (int x = x0; x <= x1 - 1; ++x) { put(x, y0); put(x, y1 - 1); }
-    UnlockBack();
+    DarkenRect(x0, y0, x1, y1, sc.bits, sc.pitch);
+    DrawSprite(g_scrollX + cx - 0x37, g_scrollY + cy - 0x22, false, g_spr_shortcuts[0], sc.bits, sc.pitch);
+    FillRect16(x0, y0, x0 + 1, y1, 0, sc.bits, sc.pitch);   // black border
+    FillRect16(x1 - 1, y0, x1, y1, 0, sc.bits, sc.pitch);
+    FillRect16(x0, y0, x1, y0 + 1, 0, sc.bits, sc.pitch);
+    FillRect16(x0, y1 - 1, x1, y1, 0, sc.bits, sc.pitch);
 }
 
 // ===========================================================================
 //  Setup, called by the level loader
 // ===========================================================================
+// After the object lists were rebuilt (multiplayer snapshot): no stale building pointers,
+// the info box keeps showing the re-selected building without opening again
+void InGameUI_ForgetObjects()
+{
+    for (int p = 0; p < MAX_PLAYERS; ++p) {
+        CPlayerPanel& pn = g_panel[p];
+        pn.m_shown = NULL;
+        pn.m_selected = NULL;
+        for (int i = 0; i < g_buildingCount[p] && !pn.m_selected; ++i) {
+            CBuilding* b = GetBuilding(p, i);
+            if (b && b->m_selected[p] && !b->m_destroyed) pn.m_selected = b;
+        }
+    }
+    const int me = g_curProfile;
+    if ((unsigned)me < MAX_PLAYERS && s_box.sel) s_box.sel = g_panel[me].m_selected;
+}
+
 void InitPanels(bool createUnits)
 {
     // the .edt flags of players 0 and 1 go to the panels (+0xA5)
@@ -1474,8 +1472,8 @@ static void SelectOnScreen(int me, int antiAir)
         CMobileUnit* u = g_units[me][i];
         if (!u) continue;
         bool sel = !u->m_dead && !u->m_airborne && !(u->m_type >= 0x6D && u->m_type <= 0x71) &&
-                   u->m_x >= g_scrollX && u->m_x < g_scrollX + g_screenW &&
-                   u->m_y >= g_scrollY && u->m_y < g_scrollY + g_screenH &&
+                   u->m_x >= g_scrollX && u->m_x < g_scrollX + ViewW() &&
+                   u->m_y >= g_scrollY && u->m_y < g_scrollY + ViewH() &&
                    (antiAir < 0 || (IsAntiAirType(u->m_type) ? 1 : 0) == antiAir);
         u->m_selected[me] = sel;
         any |= sel;
@@ -1574,23 +1572,23 @@ static void DrawUnitGroups(int me)
     const int kBox = 48, kGap = 6;
     const int x0 = g_screenW / 2 - (n * kBox + (n - 1) * kGap) / 2;
     const int y0 = g_screenH - kBox - 10;
-    WORD* bits; int pitch;
-    if (!LockBack(&bits, &pitch)) return;
-    for (int i = 0; i < n; ++i) {
-        const int x = x0 + i * (kBox + kGap);
-        DarkenRect(x, y0, x + kBox, y0 + kBox, bits, pitch);
-        DarkenRect(x, y0, x + kBox, y0 + kBox, bits, pitch);
+    {
+        ScreenLock sc;
+        if (!sc.ok) return;
+        for (int i = 0; i < n; ++i) {
+            const int x = x0 + i * (kBox + kGap);
+            DarkenRect(x, y0, x + kBox, y0 + kBox, sc.bits, sc.pitch);
+            DarkenRect(x, y0, x + kBox, y0 + kBox, sc.bits, sc.pitch);
+        }
     }
-    UnlockBack();
-    SowSurface* bb = g_pBackBuffer;
-    if (!bb) return;
+    SowSurface* bb = ScreenSurface();
     for (int i = 0; i < n; ++i) {
         const int k = ids[i];
         bool allSel = true;
         for (const GroupMember& m : s_group[k]) allSel &= m.u->m_selected[me];
         const int x = x0 + i * (kBox + kGap);
         RECT r = { x, y0, x + kBox, y0 + kBox };
-        bb->Frame(r, SowSurface::Color(allSel ? RGB(160, 255, 160) : RGB(70, 110, 70)));
+        ScreenFrame(r, SowSurface::Color(allSel ? RGB(160, 255, 160) : RGB(70, 110, 70)));
         char key[48];
         KeyBind_Text(g_keyBind[ACT_GROUP_SELECT_1 + k][0], key, sizeof key);
         if (!key[0]) sprintf(key, "%d", k + 1);
@@ -1619,7 +1617,7 @@ static void InGameKeys(int me)
         g_curLand = g_lastLevel;
         SetGameState(26);
     }
-    if (Hit(ACT_PAUSE)) {                              // pause
+    if (Hit(ACT_PAUSE) && !NetGame_Active()) {         // pause (single player only for now)
         SetGameState(15);
         return;
     }
@@ -1674,16 +1672,16 @@ static void InGameKeys(int me)
                 CMobileUnit* u = g_units[me][i];
                 if (!u) continue;
                 u->m_selected[me] = !u->m_dead && want[u->m_type & 0xFF] &&
-                    u->m_x >= g_scrollX && u->m_x < g_scrollX + g_screenW &&
-                    u->m_y >= g_scrollY && u->m_y < g_scrollY + g_screenH;
+                    u->m_x >= g_scrollX && u->m_x < g_scrollX + ViewW() &&
+                    u->m_y >= g_scrollY && u->m_y < g_scrollY + ViewH();
             }
             g_Sound.Play(0x3C);
         }
     }
     for (int k = 0; k < 9; ++k) {
         if (Hit(ACT_BOOKMARK_SET_1 + k)) {
-            s_bookmark[k][0] = g_scrollX + g_screenW / 2;
-            s_bookmark[k][1] = g_scrollY + g_screenH / 2;
+            s_bookmark[k][0] = g_scrollX + ViewW() / 2;
+            s_bookmark[k][1] = g_scrollY + ViewH() / 2;
             s_bookmarkSet[k] = true;
         }
         if (Hit(ACT_BOOKMARK_GO_1 + k) && s_bookmarkSet[k])
@@ -1718,13 +1716,19 @@ void UpdateInGameUI()
     s_chatJustStarted = false;
     if (s_chatTyping) {
         if (s_chatCommit) {
-            s_chatLines.insert(s_chatLines.begin(), std::string(me == 0 ? "1" : "2") + s_chatInput);
-            s_chatTimers.insert(s_chatTimers.begin(), 720);
+            if (NetGame_Active()) {
+                if (!s_chatInput.empty()) NetGame_SendChat(s_chatInput);   // shown when the server echoes it
+            } else
+                AddChatLine(me == 0 ? '1' : '2', s_chatInput);
             s_chatTyping = s_chatCommit = false;
             s_chatInput.clear();
         }
     } else
         InGameKeys(me);
+    int team;
+    std::string text;
+    while (NetGame_PopChat(team, text))
+        AddChatLine(team == 0 ? '1' : team == 1 ? '2' : '0', text);
     UpdateChatTimers();
 
     for (int p = 0; p < MAX_PLAYERS; ++p) g_panel[p].Update();

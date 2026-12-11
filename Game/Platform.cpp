@@ -9,6 +9,8 @@
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/statvfs.h>
+#include <dirent.h>
+#include <strings.h>
 #endif
 
 std::string SowNativePath(const std::string& p)
@@ -18,7 +20,29 @@ std::string SowNativePath(const std::string& p)
 #else
     std::string s = p;
     std::replace(s.begin(), s.end(), '\\', '/');
-    return s;
+    if (s.empty() || access(s.c_str(), F_OK) == 0) return s;
+    // case-insensitive like Windows: match each missing part in its folder
+    std::string out = s[0] == '/' ? "/" : "";
+    size_t i = s[0] == '/' ? 1 : 0;
+    while (i <= s.size()) {
+        size_t j = s.find('/', i);
+        if (j == std::string::npos) j = s.size();
+        std::string part = s.substr(i, j - i);
+        if (!part.empty()) {
+            std::string cand = out + part;
+            if (access(cand.c_str(), F_OK) != 0) {
+                if (DIR* d = opendir(out.empty() ? "." : out.c_str())) {
+                    while (dirent* e = readdir(d))
+                        if (!strcasecmp(e->d_name, part.c_str())) { cand = out + e->d_name; break; }
+                    closedir(d);
+                }
+            }
+            out = cand;
+            if (j < s.size()) out += '/';
+        }
+        i = j + 1;
+    }
+    return out;
 #endif
 }
 

@@ -73,6 +73,7 @@ bool RequestQuit();
 void ResetGameTimer();
 void ResetTicks();
 void UpdateTicks();
+void StepTicks(int n);              // advances the tick ring and game clock by n ticks
 bool FileExists(const std::string& p);
 class SowArchive;                   // SaveArchive.h
 bool ReadFileBytes(const std::string& path, std::vector<BYTE>& out);

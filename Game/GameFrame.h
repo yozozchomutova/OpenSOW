@@ -20,14 +20,18 @@ public:
     bool UpdateRenderSize();                          // (re)creates render surfaces for the display resolution
     void ApplyDisplay();                              // applies g_displayMode / g_displayRes to the window
     void Present();
+    void EndMenuCanvas();                             // back to the real render size
 
 private:
     void OnFocus(bool active);
     void FitWindowToScreen(int w, int h);
     void UpdateMouse();
     void DrawCursor();
+    void BeginMenuCanvas(int state);
 
     bool m_shutDown = false;
+    bool m_canvas = false;                            // menu drawn on the logical canvas
+    int  m_realW = 0, m_realH = 0;                    // render size while the canvas is on
     bool m_applying = false;                          // ApplyDisplay re-entry guard
     int  m_frames = 0;                                // for -frames
 };

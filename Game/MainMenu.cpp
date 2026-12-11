@@ -12,6 +12,7 @@
 #include "LauncherDlg.h"
 #include "Renderer.h"
 #include "LevelEditor.h"
+#include "NetGame.h"
 #include <vector>
 
 CMainMenu g_MainMenu;
@@ -58,6 +59,7 @@ void MainMenu_StateHandler()
     if (g_49FBAC)                                      // first frame after SetGameState
     {
         g_49FBAC = false;
+        NetGame_End();                                 // leaving a multiplayer game
         // clears the in-game object lists (units, buildings…) – nothing
         // exists yet in this reconstruction.
         if (!theApp.GetGameFrame()->UpdateRenderSize())

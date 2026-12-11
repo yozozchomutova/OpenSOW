@@ -14,6 +14,7 @@
 #include "SowGlobals.h"
 #include "LevelMap.h"
 #include "Briefing.h"
+#include "LoadMission.h"
 #include "Building.h"
 #include "Unit.h"
 #include "Projectile.h"
@@ -621,7 +622,7 @@ static void SerializeMap(CSaveAr& ar)
 // ===========================================================================
 // ResetGame, as far as the port has the lists
 // ===========================================================================
-static void ResetForLoad()
+static void ResetForLoad(bool keepTicks)
 {
     FreeProjectiles();                                 // also the effects
     FreeUnits();
@@ -629,31 +630,39 @@ static void ResetForLoad()
     FreeAircraft();
     FreeClouds();
     ResetComputerPlayers();
-    ResetTicks();
+    if (!keepTicks) ResetTicks();
     for (int p = 0; p < 3; ++p) memset(g_playerStats[p], 0, sizeof g_playerStats[p]);
 }
 
 // ===========================================================================
 // CGameFrame::Serialize
 // ===========================================================================
-void SerializeGameState(SowArchive& arc)
+void SerializeGameState(SowArchive& arc, bool snapshot)
 {
     CSaveAr ar(arc);
     const bool st = ar.St();
-    ar.Tag(1, 0x5A10);
+    const int schema = ar.Tag(2, 0x5A10);
 
     int land = g_lastLevel;
     ar.I(land);
+    // custom .sowlvl path (schema 2+), empty for campaign lands
+    std::string custom = (land == 0) ? g_customLevelPath : std::string();
+    if (schema >= 2) ar.S(custom);
     if (!st) {
-        ResetForLoad();
+        ResetForLoad(snapshot);
         g_Sound.SetActive(false);                      // nothing heard while the lists are rebuilt
-        const int keep = g_lastLevel;
-        if (!LoadLevel(land, "")) {                    // script settings, map, gfx
-            g_Sound.SetActive(true);
-            throw ArchiveError("Archive error.");
+        if (!snapshot) {                               // a snapshot keeps the loaded level
+            if (!custom.empty()) g_customLevelPath = custom;
+            const bool ok = custom.empty() ? LoadLevel(land, "") : LoadCustomLevel(custom);
+            if (!ok) {                                 // script settings, map, gfx
+                g_Sound.SetActive(true);
+                throw ArchiveError("Archive error.");
+            }
+            g_curLand = land;                          // NOT original: isn't saved
         }
-        (void)keep;
-        g_curLand = land;                              // NOT original: isn't saved
+    }
+    if (snapshot) {                                    // NOT original: the game clock
+        ar.I(g_tickPhase);  ar.I(g_clockSec);  ar.I(g_clockTick);  ar.I(g_clockTotal);
     }
 
     ar.Skip(0);                                        // random table index (the port uses rand())
@@ -680,14 +689,15 @@ void SerializeGameState(SowArchive& arc)
     SerializeMap(ar);
     for (int p = 0; p < 3; ++p)
         SerializePanel(ar, p, ComputerModeRef(p), ComputerModeTimerRef(p));
-    for (int p = 0; p < 3; ++p) SerializeProfile(ar, p);
+    if (!snapshot)                                     // local UI: groups, bookmarks
+        for (int p = 0; p < 3; ++p) SerializeProfile(ar, p);
     for (int p = 0; p < 3; ++p) {
         ar.Tag(1, 0x18C7);
         for (int i = 1; i <= 31; ++i) ar.I(g_playerStats[p][i]);   // +04..+7C
     }
     // the campaign progress (317 bytes): storing writes campaignSave.cfg as it is
     // now; loading merges it into campaignSave.cfg (done wins, then available)
-    {
+    if (!snapshot) {
         BYTE buf[CPlayerConfig::FILE_SIZE];
         if (st) {
             g_PlayerCfg.Load();
@@ -708,7 +718,7 @@ void SerializeGameState(SowArchive& arc)
         }
     }
     ar.Marker("P2v3", ". (panel2 loading)");
-    SerializeEventBar(ar, 0);                          // players 0.. (0: single game)
+    if (!snapshot) SerializeEventBar(ar, 0);           // players 0.. (0: single game)
     ar.Marker("aS2n", ". (asituation loading)");
     for (int i = 0; i < 128 * 128; ++i) { bool z = false; ar.B(z); }   // crater cells (craters not in the port)
 
@@ -817,9 +827,11 @@ void SerializeGameState(SowArchive& arc)
         g_Map.m_dirty = 2;
         g_Map.BuildGrids();
         RebuildUnitGrids();
-        SetCloudLevel(g_settings[(unsigned)g_curProfile < 3 ? g_curProfile : 0].clouds);
-        const int me = (unsigned)g_curProfile < 3 ? g_curProfile : 0;
-        g_Map.ScrollTo(g_Map.m_viewX[me], g_Map.m_viewY[me], me);
+        if (!snapshot) {                               // a snapshot keeps the clouds and camera
+            SetCloudLevel(g_settings[(unsigned)g_curProfile < 3 ? g_curProfile : 0].clouds);
+            const int me = (unsigned)g_curProfile < 3 ? g_curProfile : 0;
+            g_Map.ScrollTo(g_Map.m_viewX[me], g_Map.m_viewY[me], me);
+        }
         g_Sound.SetActive(true);
     }
 }

@@ -119,6 +119,32 @@ static const UnitDef* FindDef(int type)
     return NULL;
 }
 
+bool GetUnitRange(int type, int& rangeMin, int& rangeMax)
+{
+    const UnitDef* d = FindDef(type);
+    if (!d || d->kind < 0 || d->rangeMax <= 0) return false;
+    rangeMin = d->rangeMin;  rangeMax = d->rangeMax;
+    return true;
+}
+
+bool GetUnitPreview(int type, int player, UnitPreview& out)
+{
+    out = UnitPreview();
+    const UnitDef* d = FindDef(type);
+    if (!d) return false;
+    const bool blue = player == 0;
+    if (d->chassis >= 0 && d->chassis < CH_KINDS) {
+        const int dirs = d->bodyDirs ? d->bodyDirs : 1;
+        out.body = (blue ? g_chBlue : g_chGreen)[d->chassis][type == 0x28 ? 0 : 8 % dirs];
+        out.bodyOffY = d->bodyOffY;
+    }
+    if (d->kind >= 0 && d->kind < UNIT_KINDS && d->dirs > 0) {
+        out.gun = (blue ? g_unitBlue : g_unitGreen)[d->kind][15 % d->dirs];
+        out.gunOffY = d->offY;
+    }
+    return out.body || out.gun;
+}
+
 static int RandN(int n) { return n > 0 ? rand() % n : 0; }
 static void ReleaseCells(const CMobileUnit* u);
 
@@ -1431,7 +1457,7 @@ static WORD HealthColor16(int r, int g, int b)
 
 // Recreates: maxHp/scale sets the framed bar width, hp/scale
 // sets its fill, and the original writes a five-row RGB555/RGB565 graphic.
-static void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,
+void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,
                         WORD* bits, int pitch)
 {
     if (maxHp <= 0 || scale <= 0) return;
@@ -1456,23 +1482,15 @@ static void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,
         rowColor[2] = HealthColor16(130, 15, 0);
     }
 
-    for (int x = 0; x < width + 2; ++x) {
-        const int sx = x0 + x;
-        if ((unsigned)sx >= (unsigned)g_screenW) continue;
-        if ((unsigned)y0 < (unsigned)g_screenH) bits[y0 * pitch + sx] = 1;
-        if ((unsigned)(y0 + 4) < (unsigned)g_screenH) bits[(y0 + 4) * pitch + sx] = 1;
-    }
+    // frame (colour 1), three rows of fill, the rest 0x66
+    FillRect16(x0, y0, x0 + width + 2, y0 + 1, 1, bits, pitch);
+    FillRect16(x0, y0 + 4, x0 + width + 2, y0 + 5, 1, bits, pitch);
+    FillRect16(x0, y0 + 1, x0 + 1, y0 + 4, 1, bits, pitch);
+    FillRect16(x0 + width + 1, y0 + 1, x0 + width + 2, y0 + 4, 1, bits, pitch);
     for (int row = 0; row < 3; ++row) {
         const int sy = y0 + row + 1;
-        if ((unsigned)sy >= (unsigned)g_screenH) continue;
-        if ((unsigned)x0 < (unsigned)g_screenW) bits[sy * pitch + x0] = 1;
-        if ((unsigned)(x0 + width + 1) < (unsigned)g_screenW)
-            bits[sy * pitch + x0 + width + 1] = 1;
-        for (int x = 0; x < width; ++x) {
-            const int sx = x0 + x + 1;
-            if ((unsigned)sx >= (unsigned)g_screenW) continue;
-            bits[sy * pitch + sx] = x < filled ? rowColor[row] : 0x66;
-        }
+        FillRect16(x0 + 1, sy, x0 + 1 + filled, sy + 1, rowColor[row], bits, pitch);
+        FillRect16(x0 + 1 + filled, sy, x0 + 1 + width, sy + 1, 0x66, bits, pitch);
     }
 }
 
@@ -1481,8 +1499,7 @@ static void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,
 // overlay; DirectDraw itself has no line primitive either).
 static void PlotPixel16(int x, int y, WORD color, WORD* bits, int pitch)
 {
-    if ((unsigned)x < (unsigned)g_screenW && (unsigned)y < (unsigned)g_screenH)
-        bits[y * pitch + x] = color;
+    PutPixel16(x, y, color, bits, pitch);
 }
 
 static void DrawLine16(int x0, int y0, int x1, int y1, WORD color, WORD* bits, int pitch)
@@ -1595,11 +1612,11 @@ static void DrawUnitDebugOverlay(const CMobileUnit* u, WORD* bits, int pitch)
 // (16 ground / 20 air); buildings use +0x78 (0x48 sentries / 0x90 buildings).
 void DrawHealthBars(int player)
 {
-    if (!g_pBackBuffer || (unsigned)player >= MAX_PLAYERS) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    const int pitch = sd.lPitch / 2;
+    if ((unsigned)player >= MAX_PLAYERS) return;
+    ScreenLock sc;
+    if (!sc.ok) return;
+    WORD* const bits = sc.bits;
+    const int pitch = sc.pitch;
 
     for (int owner = 0; owner < MAX_PLAYERS; ++owner)
         for (int i = 0; i < g_unitCount[owner]; ++i) {
@@ -1644,8 +1661,6 @@ void DrawHealthBars(int player)
                              FONT_MEDIUM_I, 0xFF, 0xFF, 0xFF);
         }
     }
-
-    g_pBackBuffer->Unlock();
 }
 
 // ===========================================================================
@@ -2034,16 +2049,12 @@ static void BuildDrawList(bool air)
 
 void DrawUnits()
 {
-    if (!g_pBackBuffer) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    int pitch = sd.lPitch / 2;
+    ScreenLock sc;
+    if (!sc.ok) return;
     BuildDrawList(false);
-    for (CMobileUnit* u : s_drawList) u->DrawBody(bits, pitch);    // bodies
-    for (CMobileUnit* u : s_drawList) u->Draw(bits, pitch);        // guns
-    for (CMobileUnit* u : s_drawList) u->DrawFlash(bits, pitch);   // muzzle flash
-    g_pBackBuffer->Unlock();
+    for (CMobileUnit* u : s_drawList) u->DrawBody(sc.bits, sc.pitch);    // bodies
+    for (CMobileUnit* u : s_drawList) u->Draw(sc.bits, sc.pitch);        // guns
+    for (CMobileUnit* u : s_drawList) u->DrawFlash(sc.bits, sc.pitch);   // muzzle flash
 }
 
 // shadows after the aircraft / cloud shadows, and
@@ -2051,16 +2062,12 @@ void DrawUnits()
 // so the advancer's engineer shots (kinds 0x13..0x15) lie under it
 void DrawAirUnits(bool bodies)
 {
-    if (!g_pBackBuffer) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    int pitch = sd.lPitch / 2;
+    ScreenLock sc;
+    if (!sc.ok) return;
     BuildDrawList(true);
     for (CMobileUnit* u : s_drawList)
-        if (bodies) u->DrawAirBody(bits, pitch);
-        else        u->DrawAirShadow(bits, pitch);
-    g_pBackBuffer->Unlock();
+        if (bodies) u->DrawAirBody(sc.bits, sc.pitch);
+        else        u->DrawAirShadow(sc.bits, sc.pitch);
 }
 
 // ===========================================================================

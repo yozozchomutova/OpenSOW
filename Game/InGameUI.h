@@ -95,6 +95,7 @@ extern CPlayerPanel g_panel[3];
 // script part: copy the .edt flags, Init the three panels, grant
 // the start air strikes (createUnits only)
 void InitPanels(bool createUnits);
+void InGameUI_ForgetObjects();          // object lists rebuilt (multiplayer snapshot)
 // LevelInit on the three panels (after the .map is loaded)
 void LevelInitPanels();
 // on the ticks of phase 0 (once per game second): labs and mines produce

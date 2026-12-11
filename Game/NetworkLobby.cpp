@@ -2,6 +2,7 @@
 // Layout is designed for 1080p and scaled with the screen height.
 #include "NetworkLobby.h"
 #include "Net.h"
+#include "NetGame.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
 #include "GameFrame.h"
@@ -12,6 +13,8 @@
 #include "Sound.h"
 #include "LevelEditor.h"
 #include "Ini.h"
+#include "Briefing.h"
+#include "SowLevel.h"
 
 static const char kBackground[] = "Pictures/NetworkBackground.jpg";
 static const char kIniSection[] = "Multiplayer";
@@ -36,6 +39,19 @@ static Field         s_fields[F_COUNT] = {
 static int           s_focus = F_IP;
 static std::string   s_status;              // connect page message
 static std::string   s_server;              // "ip:port" shown in the lobby
+
+// lobby level: local file of the current level revision + its preview
+static std::string   s_localPath;
+static uint32_t      s_localRev;
+static bool          s_haveLocal;
+static bool          s_pickPending;         // host picked a file, waiting for the new revision
+static uint32_t      s_seenRev;
+static bool          s_seenValid;
+static int           s_syncPhase;           // 1 = upload sent, 2 = server got it, waiting for synced
+static std::string   s_note;                // local level message (save / start errors)
+static std::vector<DWORD> s_prevPx;
+static int           s_prevW, s_prevH;
+static Gfx::Texture* s_prevTex;
 
 static int S(int v) { return v * g_screenH / 1080; }
 
@@ -143,6 +159,166 @@ static void ConnectPage()
     Label(x + pad, by + S(60), fw, S(30), s_status.c_str(), RGB(255, 220, 0), 20, DT_CENTER | DT_END_ELLIPSIS);
 }
 
+// ---- level preview / sync ----
+static void ClearPreview()
+{
+    s_prevPx.clear();
+    s_prevW = s_prevH = 0;
+    Gfx::FreeTexture(s_prevTex);
+}
+
+// Terrain picture ("srfImage" block) of a .sowlvl, scaled down to fit 640 px
+static void LoadPreview(const std::vector<uint8_t>& file)
+{
+    ClearPreview();
+    BinJson j;
+    if (file.empty() || !j.Deserialize(file.data(), file.size())) return;
+    const BinJson* srf = FindLevelBlock(j, "srfImage");
+    if (!srf || !srf->IsBinary() || srf->AsBinary().empty()) return;
+    std::vector<DWORD> px;
+    int w = 0, h = 0;
+    const std::vector<uint8_t>& jpg = srf->AsBinary();
+    if (!DecodeJpegBgra(jpg.data(), (int)jpg.size(), px, w, h) || w <= 0 || h <= 0) return;
+    const int step = max(1, (max(w, h) + 639) / 640);
+    s_prevW = max(1, w / step);
+    s_prevH = max(1, h / step);
+    s_prevPx.resize((size_t)s_prevW * s_prevH);
+    for (int y = 0; y < s_prevH; ++y)
+        for (int x = 0; x < s_prevW; ++x)
+            s_prevPx[(size_t)y * s_prevW + x] = px[(size_t)(y * step) * w + x * step];
+}
+
+// Downloads go to OpenSOWData/Multiplayer/<level name>
+static std::string DownloadPath(const std::string& level)
+{
+    std::string name;
+    for (char c : level)
+        name += (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.' || c == ' ') ? c : '_';
+    while (!name.empty() && name[0] == '.') name.erase(0, 1);
+    if (name.empty()) name = "level";
+    if (name.size() < 7 || _stricmp(name.c_str() + name.size() - 7, ".sowlvl") != 0) name += ".sowlvl";
+    return OpenDataDir() + "Multiplayer/" + name;
+}
+
+static void ResetLevelState()
+{
+    s_haveLocal = s_pickPending = s_seenValid = false;
+    s_syncPhase = 0;
+    s_note.clear();
+    ClearPreview();
+}
+
+// Per frame: level changes, finished downloads, sync progress, game start
+static void UpdateLevel()
+{
+    const uint32_t rev = Net::LevelRev();
+    if (!s_seenValid || rev != s_seenRev) {        // host changed the level
+        s_seenRev = rev;
+        s_seenValid = true;
+        s_syncPhase = 0;
+        s_note.clear();
+        if (s_pickPending && Net::IAmHost()) {     // our own pick: file + preview already here
+            s_localRev = rev;
+            s_haveLocal = true;
+        } else {
+            s_haveLocal = false;
+            ClearPreview();
+        }
+        s_pickPending = false;
+    }
+
+    std::vector<uint8_t> file;
+    uint32_t dlRev = 0;
+    if (Net::PopDownloadedLevel(file, dlRev)) {
+        const std::string path = DownloadPath(Net::Level());
+        SowMakeDirs(OpenDataDir() + "Multiplayer");
+        if (WriteFileBytes(path, file.data(), file.size())) {
+            s_localPath = path;
+            s_localRev = dlRev;
+            s_haveLocal = true;
+            LoadPreview(file);
+            Net::ConfirmLevel(dlRev);
+        } else
+            s_note = "Cannot save " + path;
+    }
+
+    if (s_syncPhase == 1 && !Net::LevelSynced()) s_syncPhase = 2;
+    if (s_syncPhase == 2 && Net::LevelSynced()) s_syncPhase = 0;
+
+    uint32_t startRev = 0;
+    if (Net::PopStart(startRev)) {
+        if (s_haveLocal && startRev == s_localRev && FileExists(s_localPath)) {
+            g_customLevelPath = s_localPath;
+            g_curLand = 0;                          // land 0 + path = custom level
+            NetGame_Begin();
+            g_Sound.StopMusic();
+            SetGameState(11);
+            ResetFrameEvent();
+        } else
+            s_note = "Cannot start: the level is not downloaded";
+    }
+}
+
+static void PickLevel()
+{
+    static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
+    std::string path;
+    if (!LevelEditor_PickFile(false, kFilter, "sowlvl", path)) return;
+    std::vector<BYTE> file;
+    if (!ReadFileBytes(path, file)) { s_note = "Cannot read " + path; return; }
+    s_localPath = path;
+    s_pickPending = true;
+    LoadPreview(file);
+    const size_t sl = path.find_last_of("\\/");
+    Net::SetLevel(sl == std::string::npos ? path : path.substr(sl + 1));
+}
+
+static void SyncLevel()
+{
+    std::vector<BYTE> file;
+    if (!ReadFileBytes(s_localPath, file)) { s_note = "Cannot read " + s_localPath; return; }
+    if (file.size() > NetProto::MAX_LEVEL) { s_note = "Level file is too big to sync"; return; }
+    s_note.clear();
+    Net::UploadLevel(file);
+    s_syncPhase = 1;
+}
+
+static void PreviewBox(int x, int y, int w, int h)
+{
+    Panel(TextUi_Rect(x, y, w, h));
+    const int titleH = S(40), infoH = S(40), pad = S(10);
+    Label(x + S(12), y, w - S(24), titleH, "LEVEL PREVIEW", kHot, 24, DT_LEFT);
+
+    const RECT area = TextUi_Rect(x + pad, y + titleH, w - 2 * pad, h - titleH - infoH);
+    Gfx::Fill(area, Gfx::Rgba(0, 0, 0, 200));
+    if (!s_prevPx.empty() && !Gfx::IsValid(s_prevTex)) {
+        Gfx::FreeTexture(s_prevTex);
+        s_prevTex = Gfx::CreateTextureBGRA(s_prevPx.data(), s_prevW, s_prevH);
+    }
+    if (s_haveLocal && Gfx::IsValid(s_prevTex)) {   // fit, keep the aspect ratio
+        const int aw = area.right - area.left, ah = area.bottom - area.top;
+        int dw = aw, dh = aw * s_prevH / s_prevW;
+        if (dh > ah) { dh = ah; dw = ah * s_prevW / s_prevH; }
+        const int dx = area.left + (aw - dw) / 2, dy = area.top + (ah - dh) / 2;
+        Gfx::DrawImage(s_prevTex, TextUi_Rect(dx, dy, dw, dh), false);
+    } else
+        Gfx::Text(s_haveLocal ? "no preview" : "?", area, s_haveLocal ? S(24) : S(120), kDim, DT_CENTER);
+
+    // status line
+    const bool host = Net::IAmHost();
+    const float dl = Net::DownloadProgress();
+    std::string info;
+    COLORREF c = RGB(255, 220, 0);
+    if (!s_note.empty()) info = s_note;
+    else if (Net::Level().empty()) info = host ? "Select a level" : "Waiting for the host to select a level";
+    else if (dl >= 0.f) info = "Downloading " + std::to_string((int)(dl * 100.f)) + "%";
+    else if (s_syncPhase) info = "Syncing...";
+    else if (!Net::LevelSynced()) info = host ? "Level changed - press SYNC" : "Level changed - waiting for host sync";
+    else if (!s_haveLocal) info = host ? "Level not on this computer" : "Downloading...";
+    else { info = Net::Level(); c = kWhite; }
+    Label(x + S(12), y + h - infoH, w - S(24), infoH, info.c_str(), c, 22, DT_CENTER | DT_END_ELLIPSIS);
+}
+
 // ---- lobby page ----
 static void TeamList(int team, int x, int y, int w)
 {
@@ -169,11 +345,19 @@ static void TeamList(int team, int x, int y, int w)
         if (m.bot) name = "[AI] " + name;
         if (m.host) name += "  (host)";
         if (me) name += "  (you)";
-        Label(row.left + S(10), row.top, w - S(80), rowH - S(4), name.c_str(),
+        const int k = rowH - S(10), tagW = S(110);
+        Label(row.left + S(10), row.top, w - S(100) - tagW, rowH - S(4), name.c_str(),
               m.bot ? kDim : kWhite, 24, DT_LEFT | DT_END_ELLIPSIS);
 
+        if (!m.bot) {                       // level status
+            const char* tag = m.status == NetProto::LV_READY ? "READY"
+                            : m.status == NetProto::LV_HAVE ? (m.host ? "SYNCED" : "HAS MAP") : "NO MAP";
+            const COLORREF tc = m.status == NetProto::LV_READY ? kHot
+                              : m.status == NetProto::LV_HAVE ? kWhite : kDim;
+            Label(row.right - k - S(12) - tagW, row.top, tagW, rowH - S(4), tag, tc, 20, DT_RIGHT);
+        }
+
         if (host && !me) {                  // kick / remove bot
-            const int k = rowH - S(10);
             if (Button(TextUi_Rect(row.right - k - S(3), row.top + S(3), k, k), "X", true, 22))
                 Net::Kick(m.id);
         }
@@ -229,15 +413,6 @@ static void ChatBox(int x, int y, int w, int h)
     TextField(F_CHAT, TextUi_Rect(x + S(6), y + h - inputH - S(6), w - S(12), inputH));
 }
 
-static void PickLevel()
-{
-    static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
-    std::string path;
-    if (!LevelEditor_PickFile(false, kFilter, "sowlvl", path)) return;
-    const size_t sl = path.find_last_of("\\/");
-    Net::SetLevel(sl == std::string::npos ? path : path.substr(sl + 1));   // name only, no sync yet
-}
-
 static void LobbyPage()
 {
     const int w = S(1300), h = S(900);
@@ -256,13 +431,18 @@ static void LobbyPage()
     const int barH = S(48);
     Panel(TextUi_Rect(x, barY, w, barH));
     const std::string level = "Level: " + (Net::Level().empty() ? std::string("(not selected)") : Net::Level());
-    Label(x + S(12), barY, w - S(480), barH, level.c_str(), kWhite, 24, DT_LEFT | DT_END_ELLIPSIS);
+    Label(x + S(12), barY, w - S(710), barH, level.c_str(), kWhite, 24, DT_LEFT | DT_END_ELLIPSIS);
+    const bool canSync = host && s_haveLocal && s_localRev == Net::LevelRev() && !s_syncPhase && !Net::Level().empty();
+    const char* syncText = s_syncPhase ? "SYNCING..." : Net::LevelSynced() ? "RE-SYNC" : "SYNC";
+    if (Button(TextUi_Rect(x + w - S(690), barY + S(4), S(220), barH - S(8)), syncText, canSync, 20)) SyncLevel();
     if (Button(TextUi_Rect(x + w - S(460), barY + S(4), S(220), barH - S(8)), "SELECT LEVEL", host, 20)) PickLevel();
     if (Button(TextUi_Rect(x + w - S(230), barY + S(4), S(224), barH - S(8)), "SWITCH TEAM", true, 20)) Net::SwitchTeam();
 
-    // chat
-    const int chatY = barY + barH + gap, btnH = S(56);
-    ChatBox(x, chatY, w, y + h - btnH - gap - chatY);
+    // chat + level preview
+    const int chatY = barY + barH + gap, btnH = S(56), previewW = S(520);
+    const int chatH = y + h - btnH - gap - chatY;
+    ChatBox(x, chatY, w - previewW - gap, chatH);
+    PreviewBox(x + w - previewW, chatY, previewW, chatH);
 
     // bottom buttons
     const int bw = S(260);
@@ -270,13 +450,20 @@ static void LobbyPage()
         Net::Disconnect();
         s_status = "Left the lobby";
     }
-    Button(TextUi_Rect(x + w - bw, y + h - btnH, bw, btnH), "START", host);   // not implemented yet
+    const RECT goBtn = TextUi_Rect(x + w - bw, y + h - btnH, bw, btnH);
+    if (host) {
+        if (Button(goBtn, "START", Net::CanStart())) Net::StartGame();
+    } else {
+        const bool ready = Net::MyStatus() == NetProto::LV_READY;
+        if (Button(goBtn, ready ? "NOT READY" : "READY", Net::MyStatus() != NetProto::LV_NONE)) Net::SetReady(!ready);
+    }
 }
 
 // ---- state ----
 static void Release()
 {
-    Net::Disconnect();
+    if (!Net::InGame()) Net::Disconnect();      // stays connected for the game
+    ResetLevelState();
     if (s_bg) { s_bg->Release(); s_bg = NULL; }
     Gfx::FreeTexture(s_bgTex);
 }
@@ -295,7 +482,6 @@ void NetworkLobby_StateHandler()
         SetFrameEvent();
     }
 
-    Net::Poll();
     const Page page = Net::GetState() == Net::LOBBY ? PAGE_LOBBY : PAGE_CONNECT;
     if (page != s_page) {
         s_page = page;
@@ -304,6 +490,9 @@ void NetworkLobby_StateHandler()
     }
     if (page == PAGE_CONNECT && Net::GetState() == Net::OFFLINE && !Net::LastError().empty())
         s_status = Net::LastError();
+
+    if (page == PAGE_LOBBY) UpdateLevel();
+    else if (s_seenValid) ResetLevelState();
 
     TextUi_Background(s_bgTex, s_bg, true, page == PAGE_LOBBY ? 0.5f : 1.f);
     if (page == PAGE_LOBBY) LobbyPage();

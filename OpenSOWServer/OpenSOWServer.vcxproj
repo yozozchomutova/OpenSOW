@@ -30,27 +30,31 @@
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
-    <CharacterSet>Unicode</CharacterSet>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseOfMfc>false</UseOfMfc>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseOfMfc>false</UseOfMfc>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
-    <CharacterSet>Unicode</CharacterSet>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseOfMfc>false</UseOfMfc>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
     <PlatformToolset>v143</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
-    <CharacterSet>Unicode</CharacterSet>
+    <CharacterSet>MultiByte</CharacterSet>
+    <UseOfMfc>false</UseOfMfc>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
@@ -72,8 +76,13 @@
   <PropertyGroup Label="UserMacros" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\ENet\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\ENet\include;..\SDL3\include;..\Vulkan\include;..\Vulkan\volk;..\ThirdParty;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>VK_NO_PROTOTYPES;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>..\SDL3\lib\$(Platform)\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>SDL3-static.lib;setupapi.lib;winmm.lib;imm32.lib;version.lib;dinput8.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -85,6 +94,8 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -99,6 +110,8 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -107,10 +120,13 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -125,9 +141,12 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="OpenSOWServer.cpp" />
     <ClCompile Include="..\ENet\callbacks.c">
       <PreprocessorDefinitions>_WINSOCK_DEPRECATED_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>false</SDLCheck>
@@ -176,6 +195,11 @@
       <WarningLevel>Level1</WarningLevel>
       <DisableSpecificWarnings>5287;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
+    <ClCompile Include="..\Vulkan\volk\volk.c">
+      <SDLCheck>false</SDLCheck>
+      <WarningLevel>Level1</WarningLevel>
+    </ClCompile>
+    <ClInclude Include="..\Vulkan\volk\volk.h" />
     <ClInclude Include="..\ENet\include\enet\callbacks.h" />
     <ClInclude Include="..\ENet\include\enet\enet.h" />
     <ClInclude Include="..\ENet\include\enet\list.h" />
@@ -184,10 +208,132 @@
     <ClInclude Include="..\ENet\include\enet\types.h" />
     <ClInclude Include="..\ENet\include\enet\utility.h" />
     <ClInclude Include="..\ENet\include\enet\win32.h" />
+    <ClCompile Include="..\Game\Net.cpp" />
+    <ClCompile Include="..\Game\NetGame.cpp" />
+    <ClCompile Include="..\Game\ServerGame.cpp" />
+    <ClCompile Include="..\Game\NetworkLobby.cpp" />
+    <ClInclude Include="..\Game\Net.h" />
+    <ClInclude Include="..\Game\NetGame.h" />
+    <ClInclude Include="..\Game\ServerGame.h" />
     <ClInclude Include="..\Game\NetProtocol.h" />
+    <ClInclude Include="..\Game\NetworkLobby.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="OpenSOWServer.cpp" />
+    <ClCompile Include="..\Game\Aircraft.cpp" />
+    <ClCompile Include="..\Game\AssetBuilder.cpp" />
+    <ClCompile Include="..\Game\BinJson.cpp" />
+    <ClCompile Include="..\Game\SowLevel.cpp" />
+    <ClCompile Include="..\Game\Briefing.cpp" />
+    <ClCompile Include="..\Game\Building.cpp" />
+    <ClCompile Include="..\Game\ComputerPlayer.cpp" />
+    <ClCompile Include="..\Game\CoreInit.cpp" />
+    <ClCompile Include="..\Game\Datasets.cpp" />
+    <ClCompile Include="..\Game\GameFrame.cpp" />
+    <ClCompile Include="..\Game\Renderer.cpp" />
+    <ClCompile Include="..\Game\InGameMenu.cpp" />
+    <ClCompile Include="..\Game\InGameUI.cpp" />
+    <ClCompile Include="..\Game\Intro.cpp" />
+    <ClCompile Include="..\Game\JpegLoader.cpp" />
+    <ClCompile Include="..\Game\KeyBindings.cpp" />
+    <ClCompile Include="..\Game\LauncherDlg.cpp" />
+    <ClCompile Include="..\Game\LevelMap.cpp" />
+    <ClCompile Include="..\Game\LoadingScreen.cpp" />
+    <ClCompile Include="..\Game\LoadMission.cpp" />
+    <ClCompile Include="..\Game\MainMenu.cpp" />
+    <ClCompile Include="..\Game\LevelEditor.cpp" />
+    <ClCompile Include="..\Game\LevelEditorIO.cpp" />
+    <ClCompile Include="..\Game\LevelEditorWindows.cpp" />
+    <ClCompile Include="..\Game\UiWindow.cpp" />
+    <ClCompile Include="..\Game\MissionLogic.cpp" />
+    <ClCompile Include="..\Game\OpenData.cpp" />
+    <ClCompile Include="..\Game\Options.cpp" />
+    <ClCompile Include="..\Game\PlayerInput.cpp" />
+    <ClCompile Include="..\Game\Projectile.cpp" />
+    <ClCompile Include="..\Game\Input.cpp" />
+    <ClCompile Include="..\Game\Ini.cpp" />
+    <ClCompile Include="..\Game\Platform.cpp" />
+    <ClCompile Include="..\Game\SaveGame.cpp" />
+    <ClCompile Include="..\Game\SaveLoad.cpp" />
+    <ClCompile Include="..\Game\Script.cpp" />
+    <ClCompile Include="..\Game\SgvPlayer.cpp" />
+    <ClCompile Include="..\Game\Sound.cpp" />
+    <ClCompile Include="..\Game\OpenSOWApp.cpp" />
+    <ClCompile Include="..\Game\SowGlobals.cpp" />
+    <ClCompile Include="..\Game\SpriteFont.cpp" />
+    <ClCompile Include="..\Game\SpritePack.cpp" />
+    <ClCompile Include="..\Game\Sprites.cpp" />
+    <ClCompile Include="..\Game\States.cpp" />
+    <ClCompile Include="..\Game\Statistics.cpp" />
+    <ClCompile Include="..\Game\Surface.cpp" />
+    <ClCompile Include="..\Game\UiButton.cpp" />
+    <ClCompile Include="..\Game\Unit.cpp" />
+    <ClCompile Include="..\Game\UnitMuzzleData.cpp" />
+    <ClCompile Include="..\Game\WinLose.cpp" />
+    <ClCompile Include="..\Game\Font.cpp" />
+    <ClCompile Include="..\ThirdParty\ThirdParty.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\Game\Aircraft.h" />
+    <ClInclude Include="..\Game\AssetBuilder.h" />
+    <ClInclude Include="..\Game\Briefing.h" />
+    <ClInclude Include="..\Game\Building.h" />
+    <ClInclude Include="..\Game\ComputerPlayer.h" />
+    <ClInclude Include="..\Game\CoreInit.h" />
+    <ClInclude Include="..\Game\Datasets.h" />
+    <ClInclude Include="..\Game\GameFrame.h" />
+    <ClInclude Include="..\Game\Renderer.h" />
+    <ClInclude Include="..\Game\InfoBoxText.h" />
+    <ClInclude Include="..\Game\InGameMenu.h" />
+    <ClInclude Include="..\Game\InGameUI.h" />
+    <ClInclude Include="..\Game\Intro.h" />
+    <ClInclude Include="..\Game\BinJson.h" />
+    <ClInclude Include="..\Game\SowLevel.h" />
+    <ClInclude Include="..\Game\JpegLoader.h" />
+    <ClInclude Include="..\Game\KeyBindings.h" />
+    <ClInclude Include="..\Game\KeyCodes.h" />
+    <ClInclude Include="..\Game\LauncherDlg.h" />
+    <ClInclude Include="..\Game\LevelMap.h" />
+    <ClInclude Include="..\Game\LoadingScreen.h" />
+    <ClInclude Include="..\Game\LoadMission.h" />
+    <ClInclude Include="..\Game\MainMenu.h" />
+    <ClInclude Include="..\Game\LevelEditor.h" />
+    <ClInclude Include="..\Game\UiWindow.h" />
+    <ClInclude Include="..\Game\MissionLogic.h" />
+    <ClInclude Include="..\Game\OpenData.h" />
+    <ClInclude Include="..\Game\Options.h" />
+    <ClInclude Include="..\Game\PlayerInput.h" />
+    <ClInclude Include="..\Game\Projectile.h" />
+    <ClInclude Include="..\Game\Input.h" />
+    <ClInclude Include="..\Game\Ini.h" />
+    <ClInclude Include="..\Game\Platform.h" />
+    <ClInclude Include="..\Game\SaveArchive.h" />
+    <ClInclude Include="..\Game\SaveGame.h" />
+    <ClInclude Include="..\Game\SaveLoad.h" />
+    <ClInclude Include="..\Game\Script.h" />
+    <ClInclude Include="..\Game\SgvPlayer.h" />
+    <ClInclude Include="..\Game\Sound.h" />
+    <ClInclude Include="..\Game\OpenSOWApp.h" />
+    <ClInclude Include="..\Game\SowCommon.h" />
+    <ClInclude Include="..\Game\SowGlobals.h" />
+    <ClInclude Include="..\Game\SpriteFont.h" />
+    <ClInclude Include="..\Game\SpritePack.h" />
+    <ClInclude Include="..\Game\Sprites.h" />
+    <ClInclude Include="..\Game\States.h" />
+    <ClInclude Include="..\Game\Statistics.h" />
+    <ClInclude Include="..\Game\Surface.h" />
+    <ClInclude Include="..\Game\TextUi.h" />
+    <ClInclude Include="..\Game\Timer.h" />
+    <ClInclude Include="..\Game\UiButton.h" />
+    <ClInclude Include="..\Game\Unit.h" />
+    <ClInclude Include="..\Game\WinLose.h" />
+    <ClInclude Include="..\Game\Font.h" />
+    <ClInclude Include="..\ThirdParty\stb\stb_image.h" />
+    <ClInclude Include="..\ThirdParty\stb\stb_image_write.h" />
+    <ClInclude Include="..\ThirdParty\stb\stb_truetype.h" />
+    <ClInclude Include="..\ThirdParty\pl_mpeg\pl_mpeg.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="..\sow.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -918,20 +918,16 @@ void UpdateEffects()
 // ===========================================================================
 void DrawProjectiles()
 {
-    if (!g_pBackBuffer) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    int pitch = sd.lPitch / 2;
+    ScreenLock sc;
+    if (!sc.ok) return;
     for (int p = 0; p < 3; ++p)
         for (int i = 0; i < g_projectileCount[p]; ++i)
-            if (CProjectile* pr = g_projectiles[p][i]) pr->DrawShadow(bits, pitch);
+            if (CProjectile* pr = g_projectiles[p][i]) pr->DrawShadow(sc.bits, sc.pitch);
     for (int p = 0; p < 3; ++p)
         for (int i = 0; i < g_projectileCount[p]; ++i)
-            if (CProjectile* pr = g_projectiles[p][i]) pr->Draw(bits, pitch);
+            if (CProjectile* pr = g_projectiles[p][i]) pr->Draw(sc.bits, sc.pitch);
     for (CEffect* e : g_effects)
-        e->Draw(bits, pitch);
-    g_pBackBuffer->Unlock();
+        e->Draw(sc.bits, sc.pitch);
 }
 
 // ===========================================================================
@@ -959,15 +955,11 @@ void CProjectile::DrawSatLaser(WORD* bits, int pitch)
 // projectile of every owner (the back buffer stays locked from the passes before)
 void DrawSatLasers()
 {
-    if (!g_pBackBuffer) return;
-    SurfaceDesc sd = {};
-    if (!g_pBackBuffer->Lock(&sd)) return;
-    WORD* bits = (WORD*)sd.lpSurface;
-    int pitch = sd.lPitch / 2;
+    ScreenLock sc;
+    if (!sc.ok) return;
     for (int p = 0; p < 3; ++p)
         for (int i = 0; i < g_projectileCount[p] && i < MAX_PROJECTILES; ++i)
-            if (CProjectile* pr = g_projectiles[p][i]) pr->DrawSatLaser(bits, pitch);
-    g_pBackBuffer->Unlock();
+            if (CProjectile* pr = g_projectiles[p][i]) pr->DrawSatLaser(sc.bits, sc.pitch);
 }
 
 // ===========================================================================

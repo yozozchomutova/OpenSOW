@@ -22,6 +22,7 @@
 #include "Renderer.h"
 #include "LevelEditor.h"
 #include "NetworkLobby.h"
+#include "Net.h"
 #include "TextUi.h"
 #include <cwchar>
 
@@ -143,6 +144,7 @@ static bool KeyPressed(BYTE dik) { return (g_keys[dik] & 0x80) != 0; }
 
 void RunStateHandler(int state)
 {
+    Net::Poll();                                       // lobby + game traffic, every state
     switch (state)
     {
     case 3:     // LoadingScreen: loads adapting.srf + all unit sprites, then menu
@@ -231,5 +233,6 @@ void OnStateChar(UINT ch)
 {
     if (GetGameState() == 7) InGameChar(ch);           // (chat line, cheats)
     if (GetGameState() == 21) NetworkLobby_Char(ch);   // address fields / lobby chat
+    if (GetGameState() == STATE_LEVEL_EDITOR) LevelEditor_Char(ch);   // number fields
     SaveLoadChar(ch);                                  // while the save screen collects typing
 }

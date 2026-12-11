@@ -25,8 +25,8 @@
 void UnitsMouseInput(int player);
 // MoveSelected(x, y): the selected units of `player` keep their formation
 void MoveSelected(int player, int x, int y, bool queue = false);   // queue: Shift appends the move
-// drag box (GDI, NOT original drawing)
-void DrawSelection(SowSurface* s, int player);
+// drag box (NOT original drawing)
+void DrawSelection(int player);
 // the sentry footprint under the cursor, extras\sizer 0 (free) / 1 (blocked)
 void DrawSentryPlacement(int player);
 // SelectOnly(object, player): exactly this unit or building selected, NULL = none
@@ -39,6 +39,14 @@ void StartRallyMode(int player);
 
 // sentry costs 200..1000
 int  SentryCost(int type);
+
+// Player actions, checked before they run (false = not allowed now)
+class CBuilding;
+bool PlaceSentry(int player, int type, int cx, int cy);     // type 0x19..0x1D, pays the cost
+bool OrderAirStrike(int player, int type, int x, int y);    // type 0x1E..0x22, uses one strike
+bool SetRallyPoint(int player, CBuilding* b, int x, int y); // own factory
 // the building under the local cursor (pick grid), NULL over the panel
 class CBuilding;
 const CBuilding* HoveredBuilding();
+// the object lists were rebuilt (multiplayer snapshot): drop held object pointers
+void PlayerInput_ForgetObjects();

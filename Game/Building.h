@@ -131,10 +131,14 @@ void FreeBuildings();
 // State 7 render step for buildings (inside), back buffer locked here
 void DrawBuildings();
 // Original building overlay pass: selection marker and HP bar.
-void DrawBuildingSelection(SowSurface* s, int player);
+void DrawBuildingSelection(int player);
 int  BuildingTypeMaxHp(int type);
 // Footprint of a building type: w x h cells and mask (row = y, '1' = occupied); null if unknown
 const char* BuildingFootprint(int type, int* w, int* h);
+// Editor preview: working frame drawn at (cx * 32 + offX, cy * 32 + offY); null if unknown / not loaded
+SowFrame BuildingPreviewSprite(int type, int player, int* offX, int* offY);
+// Turret unit type on a sentry (0 = none) and its row offset in cells
+int SentryTurretType(int type, int* dy);
 // State 7 logic step for one player's buildings (inside)
 void UpdateBuildings(int player);
 // the x cell of the entrance: cx + w / 2

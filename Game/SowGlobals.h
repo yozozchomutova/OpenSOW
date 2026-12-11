@@ -19,6 +19,7 @@ extern bool     g_49FBAC;
 extern bool     g_71CEFB;
 extern int      g_525544;
 extern int      g_curProfile;
+extern bool     g_dedicated;         // dedicated server: no window, sound or input
 extern int      g_ticks;             // 1/60 s game ticks elapsed last frame (UpdateTicks)
 // The tick ring: entry t is the phase 0..59 of this frame's tick t
 // phase 0 = the first tick of a game second (runs the economy only then)

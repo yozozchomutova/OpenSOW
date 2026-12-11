@@ -3,6 +3,7 @@
 #include "Renderer.h"
 #include "OpenData.h"
 #include "SowGlobals.h"
+#include "Surface.h"
 
 int g_scrollX = 0;
 int g_scrollY = 0;
@@ -116,15 +117,20 @@ void ConvertFrameTo555(BYTE* f)
 // ===========================================================================
 static void DrawSpriteMasked(int x, int y, SowFrame f, WORD* dst, int pitch, bool shade);
 
-// A null target (Gfx::Screen) draws through the GPU renderer
-static void GpuSprite(int x, int y, SowFrame f, Gfx::Color tint, Gfx::Blend b)
+// A null target (Gfx::Screen) draws through the GPU renderer, where (mask & maskBits) == maskValue
+static void GpuSprite(int x, int y, SowFrame f, Gfx::Color tint, Gfx::Blend b, int maskBits = 0, int maskValue = 0)
 {
+    Gfx::MaskTest(maskBits, maskValue);
     Gfx::DrawSprite(f, x - g_scrollX, y - g_scrollY, tint, b);
+    if (maskBits) Gfx::MaskTest(0, 0);
 }
+
+// Darken16 once / twice on the GPU: dst minus a constant
+static const Gfx::Color kDarken1 = Gfx::Gray(6 / 31.f), kDarken2 = Gfx::Gray(12 / 31.f);
 
 void DrawSprite(int x, int y, bool depthTest, SowFrame f, WORD* dst, int pitch)
 {
-    if (!dst) { GpuSprite(x, y, f, Gfx::White, Gfx::BLEND_ALPHA); return; }
+    if (!dst) { GpuSprite(x, y, f, Gfx::White, Gfx::BLEND_ALPHA, depthTest ? Gfx::MASK_DEPTH : 0); return; }
     if (depthTest && g_pScreenBuf2) { DrawSpriteMasked(x, y, f, dst, pitch, false); return; }
     if (!f || !dst) return;
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
@@ -215,7 +221,14 @@ static void DrawSpriteMasked(int x, int y, SowFrame f, WORD* dst, int pitch, boo
 
 void DrawSpriteUnit(int x, int y, SowFrame f, WORD* dst, int pitch)
 {
-    if (!g_pScreenBuf2 || !dst) { DrawSprite(x, y, false, f, dst, pitch); return; }
+    if (!dst) {                                        // GPU: the sprite, then darkened over the shadow mask
+        GpuSprite(x, y, f, Gfx::White, Gfx::BLEND_ALPHA, Gfx::MASK_DEPTH, 0);
+        Gfx::MaskTest(Gfx::MASK_DEPTH | Gfx::MASK_SHADOW, Gfx::MASK_SHADOW);
+        Gfx::DrawShape(f, x - g_scrollX, y - g_scrollY, kDarken2, Gfx::BLEND_SUB);
+        Gfx::MaskTest(0, 0);
+        return;
+    }
+    if (!g_pScreenBuf2) { DrawSprite(x, y, false, f, dst, pitch); return; }
     DrawSpriteMasked(x, y, f, dst, pitch, true);
 }
 
@@ -228,8 +241,15 @@ void DrawSpriteUnit(int x, int y, SowFrame f, WORD* dst, int pitch)
 void DrawSpriteShadowDepth(int x, int y, SowFrame f, WORD* dst, int pitch)
 {
     extern BYTE g_depthStamp;                          // (LevelMap.cpp)
-    if (!g_pScreenBuf2 || !dst) { DrawSpriteShadow(x, y, f, dst, pitch, false); return; }
-    if (!f || !dst) return;
+    if (!f) return;
+    if (!dst) {                                        // GPU: darkened where the depth mask is clear
+        const SowFrameHeader* hd = (const SowFrameHeader*)f;
+        Gfx::MaskTest(Gfx::MASK_DEPTH, 0);
+        Gfx::DrawMask(f, x - hd->hotX - g_scrollX, y - hd->hotY - g_scrollY, kDarken1, Gfx::BLEND_SUB);
+        Gfx::MaskTest(0, 0);
+        return;
+    }
+    if (!g_pScreenBuf2) { DrawSpriteShadow(x, y, f, dst, pitch, false); return; }
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
     int x0 = x - (hd->hotX + g_scrollX);
     int y0 = y - (hd->hotY + g_scrollY);
@@ -365,7 +385,7 @@ void DrawSpriteAdd(int x, int y, bool depthTest, SowFrame f, WORD* dst, int pitc
     DrawSpriteAddImpl(x, y, f, dst, pitch, false);
 }
 
-// DrawSpriteHalfAdd – like DrawSpriteAdd but each source channel is
+// DrawSpriteHalfAdd - like DrawSpriteAdd but each source channel is
 // halved first (dst + src / 2, saturating). CSowButton draw mode 2 ("dimmed" icons).
 void DrawSpriteHalfAdd(int x, int y, SowFrame f, WORD* dst, int pitch)
 {
@@ -479,11 +499,10 @@ void DarkenRect(int x0, int y0, int x1, int y1, WORD* dst, int pitch)
 void DrawSpriteShadow(int x, int y, SowFrame f, WORD* dst, int pitch, bool hasPixels)
 {
     if (!f) return;
-    if (!dst) {                                        // GPU: about the same darkening
+    if (!dst) {                                        // GPU: the same darkening
         const SowFrameHeader* h = (const SowFrameHeader*)f;
-        Gfx::Texture* t = hasPixels ? Gfx::SpriteTexture(f) : Gfx::MaskTexture(f);
-        const int l = x - h->hotX - g_scrollX, tp = y - h->hotY - g_scrollY;
-        Gfx::Draw(t, RECT{ l, tp, l + Gfx::Width(t), tp + Gfx::Height(t) }, nullptr, Gfx::Color{ 0, 0, 0, 0.2f });
+        if (hasPixels) Gfx::DrawShape(f, x - g_scrollX, y - g_scrollY, kDarken1, Gfx::BLEND_SUB);
+        else           Gfx::DrawMask(f, x - h->hotX - g_scrollX, y - h->hotY - g_scrollY, kDarken1, Gfx::BLEND_SUB);
         return;
     }
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
@@ -527,9 +546,11 @@ void DrawSpriteShadow(int x, int y, SowFrame f, WORD* dst, int pitch, bool hasPi
 // ===========================================================================
 void DrawLineAdd(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitch)
 {
-    if (!dst) {                                        // GPU: horizontal / vertical lines only
+    if (!dst) {                                        // GPU
         if (x0 == x1 || y0 == y1)
             Gfx::Fill(RECT{ min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1 }, Gfx::Rgb565(color), Gfx::BLEND_ADD);
+        else
+            Gfx::Line(x0, y0, x1, y1, Gfx::Rgb565(color), 1.f, Gfx::BLEND_ADD);
         return;
     }
     int dx = abs(x1 - x0), dy = abs(y1 - y0);
@@ -555,4 +576,77 @@ void DrawLineAdd(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitc
             plot(x, y);
         }
     }
+}
+
+// ===========================================================================
+// Screen-space primitives (null dst: GPU)
+// ===========================================================================
+static bool ClipRect(int& x0, int& y0, int& x1, int& y1)
+{
+    x0 = max(x0, 0); y0 = max(y0, 0);
+    x1 = min(x1, g_screenW); y1 = min(y1, g_screenH);
+    return x0 < x1 && y0 < y1;
+}
+
+void FillRect16(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitch)
+{
+    if (!ClipRect(x0, y0, x1, y1)) return;
+    if (!dst) { Gfx::Fill(RECT{ x0, y0, x1, y1 }, Gfx::Rgb565(color)); return; }
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) dst[y * pitch + x] = color;
+}
+
+void AddRect16(int x0, int y0, int x1, int y1, WORD color, WORD* dst, int pitch)
+{
+    if (!ClipRect(x0, y0, x1, y1)) return;
+    if (!dst) { Gfx::Fill(RECT{ x0, y0, x1, y1 }, Gfx::Rgb565(color), Gfx::BLEND_ADD); return; }
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) dst[y * pitch + x] = AddColor16(color, dst[y * pitch + x]);
+}
+
+void PutPixel16(int x, int y, WORD color, WORD* dst, int pitch)
+{
+    FillRect16(x, y, x + 1, y + 1, color, dst, pitch);
+}
+
+// ===========================================================================
+// In-game draw target
+// ===========================================================================
+ScreenLock::ScreenLock()
+{
+    if (Gfx::Ready()) { ok = true; return; }
+    SurfaceDesc sd = {};
+    if (!g_pBackBuffer || !g_pBackBuffer->Lock(&sd)) return;
+    bits = (WORD*)sd.lpSurface;
+    pitch = sd.lPitch / 2;
+    ok = m_locked = true;
+}
+
+ScreenLock::~ScreenLock()
+{
+    if (m_locked) g_pBackBuffer->Unlock();
+}
+
+SowSurface* ScreenSurface()
+{
+    return Gfx::Ready() ? nullptr : g_pBackBuffer;
+}
+
+void ScreenLine(int x0, int y0, int x1, int y1, WORD color, int width)
+{
+    if (SowSurface* s = ScreenSurface()) { s->Line(x0, y0, x1, y1, color, width); return; }
+    // thick lines grow right / below like SowSurface::Line
+    const bool steep = abs(y1 - y0) > abs(x1 - x0);
+    for (int k = 0; k < max(1, width); ++k)
+        Gfx::Line(x0 + (steep ? k : 0), y0 + (steep ? 0 : k), x1 + (steep ? k : 0), y1 + (steep ? 0 : k), Gfx::Rgb565(color));
+}
+
+void ScreenFrame(const RECT& r, WORD color)
+{
+    if (SowSurface* s = ScreenSurface()) { s->Frame(r, color); return; }
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    FillRect16(r.left, r.top, r.right, r.top + 1, color, nullptr, 0);
+    FillRect16(r.left, r.bottom - 1, r.right, r.bottom, color, nullptr, 0);
+    FillRect16(r.left, r.top, r.left + 1, r.bottom, color, nullptr, 0);
+    FillRect16(r.right - 1, r.top, r.right, r.bottom, color, nullptr, 0);
 }

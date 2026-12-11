@@ -4,6 +4,7 @@
 #include "UiWindow.h"
 #include "BinJson.h"
 #include <cstdint>
+#include <map>
 
 static const int STATE_LEVEL_EDITOR = 31;
 static const int kEditorTilePx = 32;                  // terrain pixels per tile
@@ -13,7 +14,6 @@ struct EditorProduct
 {
     int  product = 0;                                 // type id, 0 = empty slot
     bool unlocked = true;
-    int  maxUpgrades = 0;
 };
 
 struct EditorUnit
@@ -74,7 +74,12 @@ struct EditorFootprint
     bool Covers(int dx, int dy) const { return dx >= 0 && dy >= 0 && dx < w && dy < h && mask[dy * w + dx] == '1'; }
 };
 EditorFootprint EditorUnitFootprint(int type);
+
+// Products a building type may produce, in list order. Mods: edit the table; missing type = nothing.
+std::map<int, std::vector<int>>& EditorProductionTable();
+const std::vector<int>& EditorBuildingProducts(int buildingType);
 bool EditorIsBuilding(int type);
+int  EditorMaxUpgrades(int buildingType);           // medium factory 1, large factory 2, else 0
 
 // Map view: pan / zoom over the terrain, level pixels <-> screen
 struct EditorMapView
@@ -93,11 +98,24 @@ struct EditorMapView
     void VisibleTiles(int& x0, int& y0, int& x1, int& y1) const;   // [x0, x1) x [y0, y1)
 };
 
+// Map layers drawn on every page (LevelEditorWindows.cpp)
+struct EditorMapLayers
+{
+    bool    collidersOutside = false;                 // colliders shown on other pages too
+    uint8_t colliderBit = 0x01;                       // layer shown (MAPTILE_*)
+};
+extern EditorMapLayers g_editorLayers;
+void EditorDrawColliders(const EditorMapView& v, uint8_t bit);
+void EditorDrawGrid(const EditorMapView& v);
+void EditorDrawUnits(const EditorMapView& v);
+
 // Editor window: panel UI plus optional drawing / input on the map view
 class CLevelEditorWindow : public CUiWindow
 {
 public:
     using CUiWindow::CUiWindow;
+    virtual bool ShowGrid() const { return true; }
+    virtual bool ShowColliders() const { return g_editorLayers.collidersOutside; }
     virtual void OnMapDraw(const EditorMapView&) {}
     virtual void OnMapInput(const EditorMapView&) {}   // mouse is over the map
 };
@@ -121,3 +139,4 @@ bool LevelEditor_LoadFile(const char* path, std::string& error);
 bool LevelEditor_PickFile(bool save, const char* filter, const char* defExt, std::string& path);
 
 void LevelEditor_StateHandler();
+void LevelEditor_Char(unsigned ch);                   // typed character

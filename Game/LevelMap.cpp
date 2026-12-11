@@ -15,6 +15,8 @@
 #include "Script.h"
 #include "SaveArchive.h"
 #include "SowLevel.h"
+#include "Renderer.h"
+#include "Surface.h"
 #include <map>
 
 CLevelMap g_Map;
@@ -73,8 +75,7 @@ bool CLevelMap::Load(SowArchive& ar)
     ar >> m_h;                                         // +0x44
     if (m_w > MAP_MAX || m_h > MAP_MAX || m_w < 0 || m_h < 0)   // NOT original: guard
         throw ArchiveError("Invalid archive format.");
-    m_maxScrollX = max(0, m_w * MAP_CELL - g_screenW); // (NOT original: >= 0)
-    m_maxScrollY = max(0, m_h * MAP_CELL - g_screenH);
+    UpdateScrollLimits();
 
     for (int y = 0; y < m_h; ++y)                      // outer: h, inner: w (x major in memory)
         for (int x = 0; x < m_w; ++x) {
@@ -159,8 +160,7 @@ bool CLevelMap::LoadTiles(int w, int h, int camX, int camY, const std::vector<ui
     m_viewY[0] = camY;
     m_w = w;
     m_h = h;
-    m_maxScrollX = max(0, m_w * MAP_CELL - g_screenW);
-    m_maxScrollY = max(0, m_h * MAP_CELL - g_screenH);
+    UpdateScrollLimits();
     memset(m_ground, 0, sizeof m_ground);
     memset(m_air, 0, sizeof m_air);
     memset(m_b0, 0, sizeof m_b0);
@@ -286,8 +286,8 @@ void CLevelMap::UpdateShake(int p)
         if (--m_p48[p] > 0) continue;
         m_p48[p] = 1;
         if (--m_p54[p] >= 0) {
-            const double dx = m_p60[p] - (g_scrollX + g_screenW / 2);
-            const double dy = m_p6C[p] - (g_scrollY + g_screenH / 2);
+            const double dx = m_p60[p] - (g_scrollX + ViewW() / 2);
+            const double dy = m_p6C[p] - (g_scrollY + ViewH() / 2);
             const int a = max(0, 9 - (int)sqrt(dx * dx + dy * dy) / 256);
             const int half = a / 2;
             POINT k;
@@ -302,6 +302,55 @@ void CLevelMap::UpdateShake(int p)
             ScrollBy(-k.x, -k.y, p);
         }
     }
+}
+
+void CLevelMap::UpdateScrollLimits()
+{
+    m_maxScrollX = max(0, m_w * MAP_CELL - ViewW());   // (NOT original: >= 0)
+    m_maxScrollY = max(0, m_h * MAP_CELL - ViewH());
+}
+
+// ===========================================================================
+// In-game zoom
+// ===========================================================================
+float g_zoom = 1.f;
+static bool s_inWorld;
+static int  s_realW, s_realH;                          // screen size during BeginWorldView
+
+static int ScreenW() { return s_inWorld ? s_realW : g_screenW; }
+static int ScreenH() { return s_inWorld ? s_realH : g_screenH; }
+int ViewW() { return (int)ceilf(ScreenW() / g_zoom); }
+int ViewH() { return (int)ceilf(ScreenH() / g_zoom); }
+int MouseWorldX() { return g_scrollX + (int)(g_mouse.x / g_zoom); }
+int MouseWorldY() { return g_scrollY + (int)(g_mouse.y / g_zoom); }
+
+void ZoomView(int notches, int sx, int sy, int player)
+{
+    const float z = max(ZOOM_MIN, min(ZOOM_MAX, g_zoom * powf(1.25f, (float)notches)));
+    if (z == g_zoom || !Gfx::Ready()) return;
+    const float wx = g_scrollX + sx / g_zoom, wy = g_scrollY + sy / g_zoom;
+    g_zoom = fabsf(z - 1.f) < 0.01f ? 1.f : z;         // snap back to 1:1
+    g_Map.UpdateScrollLimits();
+    g_Map.ScrollTo((int)(wx - sx / g_zoom), (int)(wy - sy / g_zoom), player);
+    g_Map.m_dirty = 1;
+}
+
+void BeginWorldView()
+{
+    if (s_inWorld) return;
+    if (!Gfx::Ready()) g_zoom = 1.f;                   // CPU path draws 1:1
+    s_realW = g_screenW; s_realH = g_screenH;
+    s_inWorld = true;
+    g_screenW = ViewW(); g_screenH = ViewH();
+    Gfx::SetWorldScale(g_zoom);
+}
+
+void EndWorldView()
+{
+    if (!s_inWorld) return;
+    s_inWorld = false;
+    g_screenW = s_realW; g_screenH = s_realH;
+    Gfx::SetWorldScale(1.f);
 }
 
 // ===========================================================================
@@ -328,8 +377,8 @@ bool CLevelMap::ScrollTo(int x, int y, int player)
 // ===========================================================================
 void CLevelMap::SetHome(int x, int y, int player)
 {
-    x -= g_screenW / 2;
-    y -= g_screenH / 2;
+    x -= ViewW() / 2;
+    y -= ViewH() / 2;
     if (x < 0) x = 0;
     if (x > m_maxScrollX) x = m_maxScrollX;
     if (y < 0) y = 0;
@@ -345,25 +394,29 @@ void CLevelMap::SetHome(int x, int y, int player)
 //  covered byte of the depth mask (g_pScreenBuf2, pitch) gets g_depthStamp.
 // ===========================================================================
 // The span walk shared (stamp) and
-// (erase): every opaque span of the frame writes `value` into the mask `buf`.
-static void MaskTile(BYTE* buf, int x, int y, SowFrame f, BYTE value);
+// (erase): every opaque span of the frame writes `value` into the mask `buf`
+// (on the GPU: sets / clears `gpuBit` of the stencil mask).
+static void MaskTile(BYTE* buf, int gpuBit, int x, int y, SowFrame f, BYTE value, bool set);
 
-void StampDepthTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf2, x, y, f, (BYTE)g_depthStamp); }
+void StampDepthTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf2, Gfx::MASK_DEPTH, x, y, f, (BYTE)g_depthStamp, true); }
 // a shadow frame stamped into the shadow mask with (units
 // drawn over it are darkened)
-void StampShadowTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf1, x, y, f, (BYTE)g_depthStamp2); }
+void StampShadowTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf1, Gfx::MASK_SHADOW, x, y, f, (BYTE)g_depthStamp2, true); }
 // the depth mask (pitch) under the frame -> 0
-void EraseDepthTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf2, x, y, f, 0); }
+void EraseDepthTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf2, Gfx::MASK_DEPTH, x, y, f, 0, false); }
 // the shadow mask (pitch) under the frame -> 0
-void EraseShadowTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf1, x, y, f, 0); }
+void EraseShadowTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf1, Gfx::MASK_SHADOW, x, y, f, 0, false); }
 
-static void MaskTile(BYTE* buf, int x, int y, SowFrame f, BYTE value)
+// set: stamp, else erase (the GPU stamps don't use the stamp counters)
+static void MaskTile(BYTE* buf, int gpuBit, int x, int y, SowFrame f, BYTE value, bool set)
 {
-    if (!f || !buf) return;
+    if (!f) return;
     const SowFrameHeader* h = (const SowFrameHeader*)f;
-    const WORD* p = (const WORD*)f;
     int x0 = x - (h->hotX + g_scrollX);
     int y0 = y - (h->hotY + g_scrollY);
+    if (Gfx::Ready()) { Gfx::StampMask(f, x0, y0, gpuBit, set); return; }
+    if (!buf) return;
+    const WORD* p = (const WORD*)f;
     int w = (WORD)h->w, rows = (WORD)h->h;
     const int maxX = g_screenW, maxY = g_screenH;
     if (x0 + w < 0 || x0 > maxX) return;
@@ -404,21 +457,51 @@ static void MaskTile(BYTE* buf, int x, int y, SowFrame f, BYTE value)
 //  then draw the map objects and the decal list.
 //  Otherwise only the decal list is updated.
 // ===========================================================================
+// Terrain picture as a GPU texture, uploaded once per picture
+static Gfx::Texture* s_levelTex;
+static bool s_levelTexFailed;
+
+static void ForgetLevelTexture()
+{
+    Gfx::FreeTexture(s_levelTex);
+    s_levelTexFailed = false;
+}
+
+static void DrawTerrainGpu()
+{
+    if (!g_pLevelPic) return;
+    if (!Gfx::IsValid(s_levelTex) && !s_levelTexFailed) {   // new picture or device
+        Gfx::FreeTexture(s_levelTex);
+        s_levelTex = Gfx::CreateTexture(g_pLevelPic);
+        s_levelTexFailed = !s_levelTex;
+        if (s_levelTexFailed) SowLog("Level gfx: %dx%d too big for the GPU", g_pLevelPic->Width(), g_pLevelPic->Height());
+    }
+    // the visible part, clipped to the picture (black past its edge)
+    const RECT src = { max(g_scrollX, 0), max(g_scrollY, 0),
+                       min(g_scrollX + g_screenW, g_pLevelPic->Width()), min(g_scrollY + g_screenH, g_pLevelPic->Height()) };
+    if (src.right <= src.left || src.bottom <= src.top) return;
+    const RECT dst = { src.left - g_scrollX, src.top - g_scrollY, src.right - g_scrollX, src.bottom - g_scrollY };
+    Gfx::Draw(s_levelTex, dst, &src, Gfx::White, Gfx::BLEND_OPAQUE);
+}
+
 void CLevelMap::Draw()
 {
     if (m_dirty <= 0) return;                          // decal list: not reconstructed
     m_dirty--;
 
-    if (++g_depthStamp > 250) {
+    // GPU: terrain texture, the masks are the stencil (cleared every frame)
+    const bool gpu = Gfx::Ready();
+    if (gpu) DrawTerrainGpu();
+    if (!gpu && ++g_depthStamp > 250) {
         g_depthStamp = 1;
         if (g_pScreenBuf2) memset(g_pScreenBuf2, 0, g_screenW * g_screenH);
     }
-    if (++g_depthStamp2 > 250) {                       // (the other mask)
+    if (!gpu && ++g_depthStamp2 > 250) {               // (the other mask)
         g_depthStamp2 = 1;
         if (g_pScreenBuf1) memset(g_pScreenBuf1, 0, g_screenW * g_screenH);
     }
 
-    if (g_pLevelPic && g_pBackBuffer) {
+    if (!gpu && g_pLevelPic && g_pBackBuffer) {
         HRESULT hr;
         // NOT original: OpenSOWData has only the full-size picture (no .srfa),
         // so it is drawn 1:1 in both detail modes
@@ -456,6 +539,7 @@ void CLevelMap::Draw()
 // ===========================================================================
 bool LoadLevelGfx(const std::string& name)
 {
+    ForgetLevelTexture();
     if (g_pLevelPic) { g_pLevelPic->Release(); g_pLevelPic = NULL; }
 
     if (!g_Map.LoadTmi("data/levels/" + name + ".tmi"))
@@ -507,6 +591,7 @@ static std::vector<WORD> OverlayCellFrame(const std::vector<uint8_t>& ov, int ov
 
 bool LoadLevelGfxFromMemory(const std::vector<uint8_t>& jpg, const std::vector<uint8_t>& overlay, int overlayW, int overlayH)
 {
+    ForgetLevelTexture();
     if (g_pLevelPic) { g_pLevelPic->Release(); g_pLevelPic = NULL; }
     int w = 0, h = 0;
     g_pLevelPic = LoadJpegMemToSurface(jpg.data(), (int)jpg.size(), &w, &h);

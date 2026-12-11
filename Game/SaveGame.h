@@ -6,4 +6,5 @@
 // Writes (ar.IsStoring) or reads the game state. Loading first resets the game
 // and loads the level and then replaces every object list.
 // Errors are thrown as ArchiveError (the caller reports them).
-void SerializeGameState(SowArchive& ar);
+// snapshot: multiplayer state (keeps the loaded level, the camera and campaignSave.cfg, adds the clock)
+void SerializeGameState(SowArchive& ar, bool snapshot = false);

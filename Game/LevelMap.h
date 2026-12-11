@@ -58,6 +58,8 @@ public:
     // Draw: background + depth tiles when the view moved
     void Draw();
 
+    // m_maxScrollX/Y from the map and the view size
+    void UpdateScrollLimits();
     // rebuild the 7 occupancy grids from the map layers
     void BuildGrids();
 
@@ -86,6 +88,19 @@ public:
 };
 
 extern CLevelMap g_Map;
+
+// In-game zoom (GPU only): screen px per world px, ZOOM_MIN .. ZOOM_MAX
+const float ZOOM_MIN = 0.5f, ZOOM_MAX = 3.f;
+extern float g_zoom;
+int  ViewW();                                          // visible world size
+int  ViewH();
+int  MouseWorldX();                                    // world point under the cursor
+int  MouseWorldY();
+// Zoom by wheel notches, keeping the world point under (sx, sy) in place
+void ZoomView(int notches, int sx, int sy, int player);
+// World draws between these are scaled; g_screenW/H are the view size meanwhile
+void BeginWorldView();
+void EndWorldView();
 extern int  g_mapW, g_mapH;
 extern int  g_lastLevel;                               // land whose gfx are loaded
 extern SowSurface* g_pLevelPic;               // .srf / .srfa

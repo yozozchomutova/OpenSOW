@@ -42,3 +42,5 @@ bool LoadingScreen_StateHandler();
 void LoadingSetDetail(const char* detail);
 // LoadBuildingSprites(set): skipped when set == g_lastLevel
 bool LoadBuildingSprites(int set);
+// every game sprite, no loading screen (dedicated server)
+bool LoadGameSprites();

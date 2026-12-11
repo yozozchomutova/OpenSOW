@@ -43,9 +43,39 @@ std::vector<EditorUnitCategory>& EditorUnitCategories()
     static std::vector<EditorUnitCategory> s_categories = {
         { "Buildings", { 100, 101, 102, 103, 104, 105, 106, 107, 108 } },
         { "Towers",    { 25, 26, 27, 28, 29 } },
-        { "Units",     { 40, 41, 42, 43, 44, 45, 46 } },
+        { "Units",     { 7, 8, 9, 1, 2, 3, 4, 5, 6, 13, 14, 15, 10, 11, 12, 40, 41, 42, 43, 44, 45, 46 } },
     };
     return s_categories;
+}
+
+std::map<int, std::vector<int>>& EditorProductionTable()
+{
+    // tier 1 / 2 / 3: tank, antiair, artillery, special, flamer
+    static std::map<int, std::vector<int>> s_table = {
+        { 100, {} },                                                             // HQ
+        { 101, { 7, 1, 4, 13, 10 } },                                            // small factory
+        { 102, { 7, 1, 4, 13, 10, 8, 2, 5, 14, 11 } },                           // medium factory
+        { 103, { 7, 1, 4, 13, 10, 8, 2, 5, 14, 11, 9, 3, 6, 15, 12 } },          // big factory
+        { 104, { 32, 30, 33, 34, 31 } },                                         // radar: fighter, bomber, tripler, meteor, carryall
+        { 105, { 16, 17, 18 } },                                                 // gold mine
+        { 106, { 19, 20, 21 } },                                                 // research station
+        { 107, { 22, 23, 24 } },                                                 // wind turbine
+        { 108, { 41, 42, 43, 44, 45, 46 } },                                     // robot factory: 5 robots + NAB
+    };
+    return s_table;
+}
+
+const std::vector<int>& EditorBuildingProducts(int buildingType)
+{
+    static const std::vector<int> s_none;
+    const auto& table = EditorProductionTable();
+    const auto it = table.find(buildingType);
+    return it != table.end() ? it->second : s_none;
+}
+
+int EditorMaxUpgrades(int buildingType)
+{
+    return buildingType == 102 ? 1 : buildingType == 103 ? 2 : 0;
 }
 
 bool EditorIsBuilding(int type)
@@ -240,7 +270,7 @@ static void UpdateMapView(CLevelEditorWindow* win)
     }
 
     // arrows: pan
-    const float step = 900.f * max(0, g_ticks) / 60.f / s_view.zoom;
+    const float step = UiWindow_Typing() ? 0.f : 900.f * max(0, g_ticks) / 60.f / s_view.zoom;
     if (KeyDown(DIK_LEFT))  s_view.originX -= step;
     if (KeyDown(DIK_RIGHT)) s_view.originX += step;
     if (KeyDown(DIK_UP))    s_view.originY -= step;
@@ -272,6 +302,9 @@ static void DrawMapView(CLevelEditorWindow* win)
                        s_view.ToScreenX((float)L.imageW), s_view.ToScreenY((float)L.imageH) };
     EnsureMapTexture();
     if (Gfx::IsValid(s_mapTex)) Gfx::Draw(s_mapTex, img);
+    if (win->ShowColliders()) EditorDrawColliders(s_view, g_editorLayers.colliderBit);
+    if (win->ShowGrid()) EditorDrawGrid(s_view);
+    EditorDrawUnits(s_view);
     win->OnMapDraw(s_view);
 
     // status line
@@ -291,6 +324,14 @@ static void Leave()
     Gfx::FreeTexture(s_mapTex);
     s_fitPending = true;
     SetGameState(28);
+}
+
+// Esc that cancelled a typed number must not also leave the editor
+static bool s_escEaten = false;
+
+void LevelEditor_Char(unsigned ch)
+{
+    if (UiWindow_Char(ch) && ch == 0x1B) s_escEaten = true;
 }
 
 void LevelEditor_StateHandler()
@@ -351,5 +392,7 @@ void LevelEditor_StateHandler()
 
     s_windows[s_active]->Run(panel);
 
-    if (leave || KeyDown(DIK_ESCAPE)) Leave();
+    if (!KeyDown(DIK_ESCAPE)) s_escEaten = false;
+    if (leave || (KeyDown(DIK_ESCAPE) && !s_escEaten && !UiWindow_Typing())) Leave();
+    UiWindow_NewFrame();
 }

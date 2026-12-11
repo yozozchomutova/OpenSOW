@@ -8,6 +8,7 @@ class COpenSOWApp
 {
 public:
     BOOL InitInstance();
+    bool InitDedicated();                            // dedicated server instead of InitInstance + Run
     int  Run();
     void ExitInstance();
 

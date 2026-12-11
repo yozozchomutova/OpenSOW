@@ -16,6 +16,7 @@ bool     g_49FBAC        = false;
 bool     g_71CEFB        = false;
 int      g_525544        = 0;
 int      g_curProfile    = 0;
+bool     g_dedicated     = false;
 // defaults as set
 #define SOW_DEFAULT_SETTINGS { 0, true, true, {0,0}, 0, true, true, {0,0}, 3, 5, 640, 480 }
 SowSettings g_settings[3] = { SOW_DEFAULT_SETTINGS, SOW_DEFAULT_SETTINGS, SOW_DEFAULT_SETTINGS };

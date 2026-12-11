@@ -45,7 +45,7 @@ BinJson UnitToJson(const EditorUnit& u)
             BinJson pr = BinJson::MakeObject();
             pr.Set("product", SowTypeName(p.product));
             pr.Set("unlocked", p.unlocked);
-            pr.Set("maxUpgrades", p.maxUpgrades);
+            pr.Set("maxUpgrades", EditorMaxUpgrades(u.type));
             prod.Push(pr);
         }
         if (prod.Size()) j.Set("production", prod);
@@ -71,7 +71,6 @@ bool UnitFromJson(const BinJson& j, EditorUnit& u)
         EditorProduct& p = u.production[slot++];
         p.product = type;
         p.unlocked = prod[i].GetBool("unlocked", true);
-        p.maxUpgrades = Int(prod[i], "maxUpgrades");
     }
     return true;
 }

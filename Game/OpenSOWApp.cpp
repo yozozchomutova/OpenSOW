@@ -5,19 +5,11 @@
 #include "GameFrame.h"
 #include "LauncherDlg.h"
 #include "Datasets.h"
+#include "CoreInit.h"
+#include "LoadingScreen.h"
 #include <cstdarg>
-#include <SDL3/SDL_main.h>                          // SDL provides WinMain / main and calls main() below
 
-COpenSOWApp theApp;
-
-int main(int argc, char* argv[])
-{
-    theApp.m_argc = argc;
-    theApp.m_argv = argv;
-    const int ret = theApp.InitInstance() ? theApp.Run() : 0;
-    theApp.ExitInstance();
-    return ret;
-}
+COpenSOWApp theApp;                                   // main() is in Main.cpp (the game) / OpenSOWServer.cpp
 
 // ---------------------------------------------------------------------------
 // Logging and errors
@@ -36,6 +28,7 @@ void SowLog(const char* fmt, ...)
     va_end(ap);
     SowDebugOutput(buf);
     SowDebugOutput("\n");
+    if (g_dedicated) printf("%s\n", buf);              // server console
     if (s_log) {
         fprintf(s_log, "[%8lu] %s\n", (unsigned long)SDL_GetTicks(), buf);
         fflush(s_log);
@@ -60,6 +53,10 @@ static SDL_Window* MainWindow() { return theApp.m_pMainWnd ? theApp.m_pMainWnd->
 
 int SowMessageBox(const char* text, UINT type)
 {
+    if (g_dedicated) {                                 // no dialogs on the server
+        SowLog("%s", text);
+        return (type & MB_TYPEMASK) == MB_OK ? IDOK : IDNO;
+    }
     if (!(type & MB_ICONMASK)) type |= (type & MB_TYPEMASK) == MB_OK ? MB_ICONEXCLAMATION : MB_ICONQUESTION;
     return SowShowMessageBox(MainWindow(), "OpenSOW", text, type);
 }
@@ -67,6 +64,7 @@ int SowMessageBox(const char* text, UINT type)
 bool FatalError(const std::string& msg)
 {
     SowLog("ERROR: %s", msg.c_str());
+    if (g_dedicated) return false;
     SowShowMessageBox(MainWindow(), "Error", ("OpenSOW: " + msg).c_str(), MB_ICONEXCLAMATION);
     return false;
 }
@@ -237,6 +235,22 @@ BOOL COpenSOWApp::InitInstance()
 
     m_pMainWnd = new CGameFrame;
     return TRUE;
+}
+
+// Dedicated server: game data, core tables and sprites; no window, launcher or sound
+bool COpenSOWApp::InitDedicated()
+{
+    g_dedicated = true;
+    if (!LocateGameFolder()) g_strCDRoot = SowExeDir() + "/OpenSOWData/";
+    s_log = SowFopen(g_strCDRoot + "serverLog.txt", "w");
+    if (!m_bAssetsReady) return FatalError("Game data not found (run the game once to build OpenSOWData): " + g_strCDRoot);
+    Datasets_Load();
+    if (!SDL_Init(0)) return FatalError(std::string("SDL_Init failed: ") + SDL_GetError());
+    if (!InitCore()) return FatalError("Core init failed");
+    if (!LoadGameSprites()) return FatalError("Cannot load the game sprites");
+    g_prevSelection = -1;
+    SowLog("Game data loaded from %s", g_strCDRoot.c_str());
+    return true;
 }
 
 int COpenSOWApp::Run()

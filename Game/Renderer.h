@@ -31,7 +31,7 @@ bool Init(SDL_Window* window);
 void Shutdown();
 bool Ready();
 bool LastVsynced();                                  // last Present waited for vblank
-int  SyncIntervalFor60(SDL_Window* window);                   // 1 at 60 Hz, 2 at 120 Hz..., 0 otherwise
+int  SyncIntervalFor60(SDL_Window* window);                   // 1 at 60 Hz, 2 above, 0 below (no vsync)
 
 // Textures (invalid after a device loss: check IsValid and recreate)
 Texture* CreateTexture(const SowSurface* src);

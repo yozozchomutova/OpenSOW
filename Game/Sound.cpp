@@ -299,39 +299,33 @@ void CSoundSystem::LoadWav(const std::string& file, int slot)
 }
 
 // ===========================================================================
-// volume for a map point (hundredths of a dB)
-//  -1 point: (sfx - 100) * 30. Otherwise the distance d from the view centre:
-//  a = -max(0, 3d - 500); a <= -1500 -> 0xFFFF (not played), else a + (sfx - 100) * 30.
-//  Clamped to [-10000, 0]; sfx volume 0 -> -10000 (not played).
+// volume for a map point (hundredths of a dB), 0xFFFF = out of earshot
+//  Two listeners at 1/4 and 3/4 of the view width, half height; the nearest one counts.
 // ===========================================================================
 int CSoundSystem::SfxVolume(int x, int y) const
 {
-    // TEMP: distance attenuation off, all sfx play at full volume
-    if (true || x == -1 || y == -1) {
-        int v = (m_volSfx - 100) * 30;
-        if (v < DSBVOLUME_MIN) return DSBVOLUME_MIN;
-        return v > 0 ? 0 : v;
-    }
     if (m_volSfx == 0) return DSBVOLUME_MIN;
-    const int dx = abs(x - ViewW() / 2 - g_scrollX);
-    const int dy = abs(y - ViewH() / 2 - g_scrollY);
-    int a = (int)sqrt((double)(dx * dx + dy * dy)) * 3 - 500;
-    if (a < 0) a = 0;
-    a = -a;
-    if (a <= -1500) return 0xFFFF;
-    int v = a + (m_volSfx * 3 - 300) * 10;
-    if (v < DSBVOLUME_MIN) return DSBVOLUME_MIN;
-    return v > 0 ? 0 : v;
+    const int base = (m_volSfx - 100) * 30;
+    if (x == -1 || y == -1) return base;               // not positional
+
+    const float w = (float)ViewW(), h = (float)ViewH();
+    const float dx = fabsf(fabsf(x - g_scrollX - w / 2) - w / 4);
+    const float dy = fabsf(y - g_scrollY - h / 2);
+    // big views stretch the falloff: a view corner is never further than 400 (-7 dB)
+    const float corner = sqrtf(w * w / 16 + h * h / 4);
+    const float d = sqrtf(dx * dx + dy * dy) * min(1.0f, 400.0f / corner);
+
+    const int drop = max(0, (int)(d * 3) - 500);       // full volume up to 167, silent from 667
+    return drop >= 1500 ? 0xFFFF : base - drop;
 }
 
-// (x - scrollX - 320) * 6 clamped to +-4000; -1 -> centre
+// 0 in the view centre, +-1920 at its edges, clamped to +-4000; -1 -> centre
 int CSoundSystem::SfxPan(int x)
 {
     if (x == -1) return 0;
-    int p = (x - g_scrollX - 320) * 6;
-    if (p > 4000) return 4000;
-    if (p < -4000) return -4000;
-    return p;
+    const float half = ViewW() / 2.0f;
+    const int p = (int)((x - g_scrollX - half) / half * 1920);
+    return max(-4000, min(4000, p));
 }
 
 // ===========================================================================

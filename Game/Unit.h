@@ -12,7 +12,7 @@
 #include "Sprites.h"
 #include <vector>
 
-enum { MAX_UNITS = 1000, UNIT_DIRS = 32 };
+enum { MAX_UNITS = 4000, UNIT_DIRS = 32 };
 enum { AIR_HEIGHT = -64 };                             // +0x88 flying height at Init
 // [42] (filled): the aircraft hover bob added to the
 // flying height by the body draw and the hp bar

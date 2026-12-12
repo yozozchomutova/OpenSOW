@@ -109,10 +109,10 @@ void ApplyMissionSettings(bool scaled, int createUnits)
     g_research[1] = m.a90;
 }
 
-void CreateEdtBuilding(const EdtUnit& u)
+bool CreateEdtBuilding(const EdtUnit& u)
 {
     CBuilding* p = CreateBuilding(u.cx, u.cy, u.player, u.type, true);
-    if (!p) return;
+    if (!p) return false;
     const int production[10] = { u.p2, u.p3, u.p4, u.p5, u.p6,
                                  u.p7, u.p8, u.p9, u.p10, u.p11 };
     p->SetupProduction(production);
@@ -122,6 +122,7 @@ void CreateEdtBuilding(const EdtUnit& u)
         if (p->m_hp > p->m_maxHp) p->m_hp = p->m_maxHp;
     }
     p->m_114 = u.p14;                                  // +0x11C = 0
+    return true;
 }
 
 // ===========================================================================

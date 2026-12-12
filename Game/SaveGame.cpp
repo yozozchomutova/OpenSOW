@@ -634,6 +634,13 @@ static void ResetForLoad(bool keepTicks)
     for (int p = 0; p < 3; ++p) memset(g_playerStats[p], 0, sizeof g_playerStats[p]);
 }
 
+// List length in the file: the original size, longer only when the list is
+static int SavedSlots(int count, int original, int limit)
+{
+    if (count < 0 || count > limit) throw ArchiveError("Too many objects in the archive.");
+    return max(count, original);
+}
+
 // ===========================================================================
 // CGameFrame::Serialize
 // ===========================================================================
@@ -728,7 +735,8 @@ void SerializeGameState(SowArchive& arc, bool snapshot)
         int count = g_unitCount[p];
         ar.I(count);
         if (!st) g_unitCount[p] = 0;
-        for (int i = 0; i < MAX_UNITS; ++i) {
+        const int slots = SavedSlots(count, 1000, MAX_UNITS);
+        for (int i = 0; i < slots; ++i) {
             bool has = st && g_units[p][i];
             ar.B(has);
             if (!has) continue;
@@ -749,7 +757,8 @@ void SerializeGameState(SowArchive& arc, bool snapshot)
         int count = g_buildingCount[p];
         ar.I(count);
         if (!st) g_buildingCount[p] = 0;
-        for (int i = 0; i < MAX_BUILDINGS; ++i) {
+        const int slots = SavedSlots(count, 300, MAX_BUILDINGS);
+        for (int i = 0; i < slots; ++i) {
             bool has = st && g_buildings[p][i];
             ar.B(has);
             if (!has) continue;

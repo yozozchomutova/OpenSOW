@@ -29,21 +29,21 @@ static SowSettings& Cfg() { return g_settings[g_curProfile]; }
 enum Row {
     R_RADAR, R_SHAKES, R_CLOUDS,
     R_SFX, R_SFX_VOL, R_VOICE, R_VOICE_VOL, R_MUSIC, R_MUSIC_VOL,
-    R_KEYSCROLL, R_MOUSESCROLL, R_VBLANK, R_HWCURSOR,
-    R_ADVANCER_IDLE, R_UI_LAYOUT, R_PAUSE_MINIMIZED, R_RESOLUTION, R_DISPLAY_MODE,
+    R_KEYSCROLL, R_MOUSESCROLL, R_HWCURSOR,
+    R_ADVANCER_IDLE, R_UI_LAYOUT, R_PAUSE_MINIMIZED, R_RESOLUTION, R_DISPLAY_MODE, R_VSYNC,
     NUM_ROWS
 };
 static const char* const kRowLabel[NUM_ROWS] = {
     "Radar", "Screen shakes", "Clouds",
     "Sound effects", "Effects volume", "Voice", "Voice volume", "Music", "Music volume",
-    "Keyboard scroll speed", "Mouse scroll speed", "Wait for VBlank", "Hardware cursor",
+    "Keyboard scroll speed", "Mouse scroll speed", "Hardware cursor",
     "Advancer idle announcement", "UI Layout", "Pause when minimalised",
-    "Resolution", "Display mode",
+    "Resolution", "Display mode", "VSync",
 };
 static bool IsToggle(int r)
 {
     return r == R_RADAR || r == R_SFX || r == R_VOICE || r == R_MUSIC ||
-           r == R_VBLANK || r == R_HWCURSOR || r == R_UI_LAYOUT || r == R_PAUSE_MINIMIZED;
+           r == R_VSYNC || r == R_HWCURSOR || r == R_UI_LAYOUT || r == R_PAUSE_MINIMIZED;
 }
 
 // ---- hover ids ----
@@ -136,7 +136,7 @@ static void RowValue(int r, char* buf)
     case R_MUSIC_VOL:    sprintf(buf, "%d", g_Sound.m_volMusic); break;
     case R_KEYSCROLL:    sprintf(buf, "%d", s.keyScroll); break;
     case R_MOUSESCROLL:  sprintf(buf, "%d", s.mouseScroll); break;
-    case R_VBLANK:       onOff(s.vblank != 0); break;
+    case R_VSYNC:        onOff(s.vblank != 0); break;
     case R_HWCURSOR:     onOff(s.hwCursor != 0); break;
     case R_ADVANCER_IDLE: if (g_advancerIdleSec >= ADVANCER_IDLE_OFF) strcpy(buf, "Turned off");
                           else sprintf(buf, "%d s", g_advancerIdleSec); break;
@@ -164,7 +164,7 @@ static void ChangeRow(int r, int dir)
     case R_MUSIC_VOL:   g_Sound.SetMusicVolume(g_Sound.m_volMusic + 5 * dir); break;
     case R_KEYSCROLL:   s.keyScroll   = max(0, min(10, s.keyScroll + dir));   break;
     case R_MOUSESCROLL: s.mouseScroll = max(0, min(10, s.mouseScroll + dir)); break;
-    case R_VBLANK:      s.vblank   = !s.vblank;   break;
+    case R_VSYNC:       s.vblank   = !s.vblank;   break;
     case R_HWCURSOR:    s.hwCursor = !s.hwCursor; break;
     case R_ADVANCER_IDLE: g_advancerIdleSec = max((int)ADVANCER_IDLE_MIN, min((int)ADVANCER_IDLE_OFF, g_advancerIdleSec + dir)); break;
     case R_UI_LAYOUT:   g_uiLayout = g_uiLayout == UI_LAYOUT_CZECH ? UI_LAYOUT_ENGLISH : UI_LAYOUT_CZECH; break;

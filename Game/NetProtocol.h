@@ -8,7 +8,7 @@
 
 namespace NetProto {
 
-const uint16_t VERSION       = 5;       // bump when messages change
+const uint16_t VERSION       = 6;       // bump when messages change
 const uint16_t DEFAULT_PORT  = 26100;
 const int      CHANNELS      = 2;
 const int      CH_RELIABLE   = 0;       // lobby + orders, reliable and ordered

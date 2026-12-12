@@ -69,7 +69,7 @@ public:
 // Settings part of Serialize: g_mission -> globals and panels (scaled: rates stored as is)
 void ApplyMissionSettings(bool scaled, int createUnits);
 // Unit record (tag 0x7B) -> building with its production and health
-void CreateEdtBuilding(const EdtUnit& u);
+bool CreateEdtBuilding(const EdtUnit& u);
 
 extern SowMissionSettings g_mission;
 extern SowMissionSettings g_netMission;

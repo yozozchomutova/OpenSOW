@@ -578,7 +578,8 @@ void CGameFrame::Present()
     GetPresentRect(cw, ch, dst);
     if (Gfx::Ready()) {
         if (!Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);
-        if (Gfx::Present(cl, dst, g_screenW, g_screenH, Gfx::SyncIntervalFor60(m_window))) return;
+        const int sync = g_settings[g_curProfile].vblank ? Gfx::SyncIntervalFor60(m_window) : 0;
+        if (Gfx::Present(cl, dst, g_screenW, g_screenH, sync)) return;
     }
     SDL_Surface* win = SDL_GetWindowSurface(m_window);
     if (!win) return;

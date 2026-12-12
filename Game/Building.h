@@ -4,7 +4,7 @@
 // Types: 25..29 sentries (sentry01..03), 100 HQ, 101 light, 102 medium, 103 heavy
 // factory, 104 air factory, 105 mine, 106 research lab, 107 wind power, 108 walker factory.
 //
-// Per player list of 300 (index player * 300 + i), count.
+// Per player list of MAX_BUILDINGS (300 in the original), count. Sentries count too.
 //
 // States (+0x48) and their frame ranges [range[s], range[s + 1]):
 //   0..2  under construction, by hp: < 1/3, < 2/3, rest       (+0x68 set)
@@ -15,7 +15,7 @@
 #include "SowCommon.h"
 #include "Sprites.h"
 
-enum { MAX_PLAYERS = 3, MAX_BUILDINGS = 300 };
+enum { MAX_PLAYERS = 3, MAX_BUILDINGS = 2000 };
 
 class CBuilding                                        // 0x3A0 bytes in the original
 {
@@ -118,7 +118,7 @@ extern CBuilding* g_buildings[MAX_PLAYERS][MAX_BUILDINGS];
 extern int        g_buildingCount[MAX_PLAYERS];
 
 // CreateUnit(cx, cy, player, type, instant, 0): first free slot of the
-// player's list (or a new one, at most 300). instant (1 from the mission script)
+// player's list (or a new one, at most MAX_BUILDINGS). instant (1 from the mission script)
 // finishes the construction at once; a neutral building then has half its hit points.
 CBuilding* CreateBuilding(int cx, int cy, int player, int type, bool instant);
 // building `index` of `player`, NULL if out of range or empty

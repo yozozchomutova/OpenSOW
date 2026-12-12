@@ -125,11 +125,12 @@ static void CreateCustomUnits()
     ApplyMissionSettings(true, 1);
     g_edtObjects.clear();
     g_edtUnits.clear();
+    int failed = 0;
     for (const EditorUnit& u : s_custom.units) {
         if ((unsigned)u.team > 2) continue;
         if (!EditorIsBuilding(u.type)) {
             if (u.type == 0x28 && g_mission.noType28[u.team] == 1) continue;
-            CreateUnitObject(u.tileX, u.tileY, u.team, u.type);
+            if (!CreateUnitObject(u.tileX, u.tileY, u.team, u.type)) ++failed;
             continue;
         }
         EdtUnit e = {};
@@ -145,9 +146,10 @@ static void CreateCustomUnits()
             products[i + 5] = u.production[i].product ? EditorMaxUpgrades(u.type) : 0;
             if (u.production[i].product && u.production[i].unlocked) e.p1 = i + 1;
         }
-        CreateEdtBuilding(e);
+        if (!CreateEdtBuilding(e)) { ++failed; continue; }
         g_edtUnits.push_back(e);
     }
+    if (failed) SowLog("Custom level: %d units not created (bad type or team list full)", failed);
     LinkAdvancers();
 }
 

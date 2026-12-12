@@ -718,7 +718,7 @@ CBuilding* CreateBuilding(int cx, int cy, int player, int type, bool instant)
     if ((unsigned)player >= MAX_PLAYERS) return NULL;
     int slot = 0;
     while (slot < g_buildingCount[player] && g_buildings[player][slot]) ++slot;
-    if (slot >= MAX_BUILDINGS) return NULL;            // 300 per player
+    if (slot >= MAX_BUILDINGS) return NULL;
 
     CBuilding* b = new CBuilding;                      // operator new(0x3A0)
     if (!b->Init(cx, cy, player, type)) { delete b; return NULL; }
@@ -771,6 +771,10 @@ CBuilding* RenewBuilding(int player, int index)
         --g_buildingCount[player];
 
     CBuilding* b = CreateBuilding(cx, cy, owner, type, false);
+    if (!b) {                                          // new owner's list is full: the old owner keeps it
+        owner = player;
+        b = CreateBuilding(cx, cy, owner, type, false);
+    }
     if (!b) return NULL;
     b->SetupProduction(values);
     if (player == 2) b->m_144 = lines;

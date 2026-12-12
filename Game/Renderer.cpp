@@ -860,8 +860,8 @@ int SyncIntervalFor60(SDL_Window* window)
     const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
     if (dm && dm->refresh_rate > 1.f) {
         const int hz = (int)SDL_roundf(dm->refresh_rate);
-        for (int n = 1; n <= 4; ++n)                 // 60, 120, 180, 240 Hz (+-5%)
-            if (hz >= 57 * n && hz <= 63 * n) { s_interval = n; break; }
+        // below 60 Hz vsync would slow the game down
+        if (hz >= 57) s_interval = hz <= 63 ? 1 : 2;
     }
     return s_interval;
 }
@@ -1631,7 +1631,7 @@ bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval
     if (!Ok(vkWaitForFences(s_dev, 1, &s_frameFence, VK_TRUE, UINT64_MAX))) return Lost();
     DestroyAll(s_garbageInFlight);
 
-    // vsync = FIFO; 120/180/240 Hz are paced to 60 by the game's timer
+    // vsync = FIFO; faster displays are paced to 60 by the game's timer
     const int sc = EnsureSwapchain(cw, ch, syncInterval > 0);
     if (sc == 1) return true;
     if (sc < 0) { Shutdown(); s_failed = true; return false; }

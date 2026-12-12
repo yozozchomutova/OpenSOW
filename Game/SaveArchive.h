@@ -112,10 +112,11 @@ public:
 };
 
 // object ids: kind << 22 | subtype << 19 | owner << 16 | generation << 10 | slot
+// slots over 1023 keep their high bits at 25..27 (0 in original saves)
 inline int MakeObjectId(int kind, int subtype, int owner, int slot)
 {
-    return (kind << 22) | ((subtype & 7) << 19) | ((owner & 7) << 16) | (slot & 0x3FF);
+    return (kind << 22) | ((subtype & 7) << 19) | ((owner & 7) << 16) | (slot & 0x3FF) | ((slot >> 10 & 7) << 25);
 }
-inline int IdKind(int id)   { return (id >> 22) & 0x3FF; }
+inline int IdKind(int id)   { return (id >> 22) & 7; }
 inline int IdOwner(int id)  { return (id >> 16) & 7; }
-inline int IdSlot(int id)   { return id & 0x3FF; }
+inline int IdSlot(int id)   { return (id & 0x3FF) | ((id >> 25 & 7) << 10); }

@@ -56,10 +56,16 @@ void Fill(const RECT& dst, Color c, Blend b = BLEND_ALPHA);
 void DrawSprite(SowFrame frame, int x, int y, Color tint = White, Blend b = BLEND_ALPHA);   // hotspot at (x, y)
 void DrawMask(SowFrame frame, int left, int top, Color c, Blend b = BLEND_ALPHA);
 void DrawShape(SowFrame frame, int x, int y, Color c, Blend b = BLEND_ALPHA);              // hotspot at (x, y)
+// Scaled around the hotspot
+void DrawSpriteScaled(SowFrame frame, float x, float y, float scale, Color tint = White, Blend b = BLEND_ALPHA);
+// The frame's brightness is the opacity of one flat color (smoke)
+void DrawSmoke(SowFrame frame, float x, float y, float scale, Color c);
+// Soft dark line on the ground along the lower outline of a frame, draw it before the frame
+void DrawContactShadow(SowFrame frame, int x, int y, float alpha);
 // Line through pixel centres, both ends included
 void Line(int x0, int y0, int x1, int y1, Color c, float width = 1.f, Blend b = BLEND_ALPHA);
 // Scene stencil masks, cleared every frame (the CPU depth / shadow mask buffers)
-enum { MASK_DEPTH = 1, MASK_SHADOW = 2 };
+enum { MASK_DEPTH = 1, MASK_SHADOW = 2, MASK_BUILDING = 4 };   // BUILDING: MASK_DEPTH of buildings only
 // Later scene draws land only where (mask & bits) == value; MaskTest(0, 0) ends it
 void MaskTest(int bits, int value);
 // Sets or clears mask bits under the copy runs of a pixel-less frame (.til / .msk / .sha)
@@ -70,6 +76,34 @@ void DrawSurface(const SowSurface* s, const RECT* dst = nullptr, Blend b = BLEND
 void DrawImage(Texture* t, const RECT& dst, bool cover, Color tint = White);
 // Rows first, first + 2, ... of the screen filled with c
 void Scanlines(int first, Color c, Blend b = BLEND_ALPHA);
+// Custom shaders (scene draws only, not the overlay): SPIR-V, an empty stage = the built-in one.
+// Inputs as in Shaders/sprite.vert, sprite.frag and, for DrawInstance, sprite_inst.vert.
+struct Shader;
+Shader* CreateShader(const void* vert, size_t vertBytes, const void* frag, size_t fragBytes);   // null = not SPIR-V
+void FreeShader(Shader*& s);
+const int SHADER_PARAMS = 24;                        // push constants stay within 128 bytes, every GPU has those
+void SetShaderParams(Shader* s, const float* values, int count);   // for later draws with it, the rest = 0
+// Later Draw / DrawInstance calls use it; null = built-in
+void UseShader(Shader* s);
+// Quad for a custom shader (UseShader), uv 0..1; c = its color input, any numbers
+void DrawQuad(float x0, float y0, float x1, float y1, Color c);
+// What shaders see as frame: seconds, map position of the screen corner (zoom = the world scale)
+void SetShaderFrame(float seconds, float mapX, float mapY);
+// Battlefield effects, only there while something uses them: the scene is untouched otherwise.
+// They cover the draws up to EndWorld(); positions and sizes are scene pixels, like Draw
+struct Glow { float x, y, radius; Color color; };    // one bright sprite, color = average of its lit pixels
+void SetGlow(bool on);                               // later additive sprites shine: they feed the bloom and Glows()
+struct GlowScope { GlowScope(bool on = true) { SetGlow(on); } ~GlowScope() { SetGlow(false); } };
+const std::vector<Glow>& Glows();                    // shining sprites drawn this frame
+void SetBloom(float strength);                       // this frame, 0 = off
+void LightPoint();                                   // lights shine on what was drawn so far, not on later draws
+void EndWorld();                                     // the interface follows
+void DrawLight(float x, float y, float rx, float ry, Color c);   // adds light to the picture under it, color may be > 1
+void DrawShock(float x, float y, float rx, float ry, float push);   // ring pushing the picture outwards, push in pixels
+void DrawHaze(float x, float y, float rx, float ry, float wobble);  // hot air, wobble in pixels
+// Like Draw, but consecutive calls with one texture are one instanced GPU draw.
+// topShift = the top edge moved right by that many pixels; random = 0..1 for shaders
+void DrawInstance(Texture* t, const RECT& dst, const RECT& src, Color tint, float topShift = 0.f, float random = 0.f);
 // Later draws go on top of the scaled scene and are not captured (the cursor)
 void BeginOverlay();
 // Scale of later scene positions (world zoom), reset at Present

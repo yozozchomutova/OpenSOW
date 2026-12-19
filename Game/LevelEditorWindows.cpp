@@ -1,11 +1,12 @@
 // LevelEditorWindows.cpp - the default level editor windows.
-// Mods: copy one of these classes and add it in RegisterDefaultEditorWindows.
+// Code mods add theirs with ModHost::AddEditorPanel (Mod.h).
 #include "LevelEditor.h"
 #include "SowLevel.h"
 #include "TextUi.h"
 #include "Building.h"
 #include "Unit.h"
 #include "JpegLoader.h"
+#include "LoadingScreen.h"
 #include <algorithm>
 #include <climits>
 
@@ -147,6 +148,30 @@ void DrawFootprint(const EditorMapView& v, int type, int x, int y, Gfx::Color fi
     if (label && tilePx * f.w >= 24)
         Gfx::Text(SowTypeName(type).substr(0, f.w > 1 ? 12 : 4).c_str(), r, min(14, tilePx / 2),
                   RGB(255, 255, 255), DT_CENTER | DT_END_ELLIPSIS);
+}
+
+// Production slot icons in a row above the cursor, up to the first empty slot; locked ones half transparent
+void DrawProductionIcons(const EditorMapView& v, const EditorUnit& u)
+{
+    const int kIcon = 48, kGap = 4, kAbove = 12, kBelow = 28;
+    int n = 0;
+    while (n < 5 && u.production[n].product > 0) ++n;
+    if (!n) return;
+    const int w = n * (kIcon + kGap) - kGap;
+    const int left = max((int)v.area.left, min((int)v.area.right - w, g_mouse.x - w / 2));
+    int top = g_mouse.y - kAbove - kIcon;
+    if (top < v.area.top) top = g_mouse.y + kBelow;    // no room above
+    for (int i = 0; i < n; ++i) {
+        const EditorProduct& p = u.production[i];
+        if (p.product >= (int)(sizeof g_spr_ikony / sizeof g_spr_ikony[0]) || !g_spr_ikony[p.product]) continue;
+        Gfx::Texture* t = Gfx::SpriteTexture(g_spr_ikony[p.product]);
+        if (!t) continue;
+        const int tw = Gfx::Width(t), th = Gfx::Height(t);
+        const float s = min(1.f, (float)kIcon / max(1, max(tw, th)));
+        const int iw = (int)(tw * s), ih = (int)(th * s);
+        const int x = left + i * (kIcon + kGap) + (kIcon - iw) / 2, y = top + (kIcon - ih) / 2;
+        Gfx::Draw(t, RECT{ x, y, x + iw, y + ih }, nullptr, Gfx::Color{ 1, 1, 1, p.unlocked ? 1.f : 0.5f });
+    }
 }
 
 // Gun range ring around a cell, same test as CMobileUnit target search
@@ -303,6 +328,11 @@ protected:
                 DrawFootprint(v, type, tx, ty, Gfx::Rgba(230, 60, 60, 110), Gfx::Rgba(255, 80, 80, 200), false);
             else if (!drawn)
                 DrawFootprint(v, type, tx, ty, Gfx::Rgba(0, 0, 0, 0), Gfx::Rgba(255, 255, 255, 160), true);
+        }
+
+        if (v.MouseTile(tx, ty)) {
+            const int hover = UnitAt(tx, ty);
+            if (hover >= 0) DrawProductionIcons(v, L.units[hover]);
         }
     }
 
@@ -555,10 +585,10 @@ private:
         for (uint8_t& t : g_editorLevel.tiles) t = (uint8_t)(on ? (t | bit) : (t & ~bit));
     }
 
-    const uint8_t kBits[6] = { MAPTILE_GROUND_BLOCKED, MAPTILE_AIR_BLOCKED, MAPTILE_B0,
-                               MAPTILE_B1, MAPTILE_B2, MAPTILE_D3 };
-    const std::vector<std::string> m_layerNames = { "Ground blocked", "Air blocked", "B0 (unknown)",
-                                                    "B1 (no landing / AI)", "B2 (unknown)", "D3 (unknown)" };
+    // fog and building handles aren't level data
+    const uint8_t kBits[4] = { MAPTILE_GROUND_BLOCKED, MAPTILE_AIR_BLOCKED, MAPTILE_NO_LANDING, MAPTILE_NO_BUILD };
+    const std::vector<std::string> m_layerNames = { "Ground blocked", "Air blocked", "No landing / AI placement",
+                                                    "No sentry building" };
     int  m_layer = 0, m_brush = 1, m_sensitivity = 25;
     bool m_grid = true;
     std::string m_autoStatus;
@@ -647,6 +677,68 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Map objects: trees grown from painted masks, one mask per tree set
+class CMapObjectsWindow : public CMaskEditorWindow
+{
+public:
+    CMapObjectsWindow() : CMaskEditorWindow("Map objects") {}
+
+    void OnMapDraw(const EditorMapView& v) override
+    {
+        CMaskEditorWindow::OnMapDraw(v);
+        if (!m_preview || MaskOnly()) return;
+        for (const MapTree& t : m_trees) {
+            const RECT src = TreeRect(t.kind);
+            const int w = src.right - src.left, h = src.bottom - src.top;
+            const RECT r = { v.ToScreenX((float)(t.x - w / 2)), v.ToScreenY((float)(t.y - h)),
+                             v.ToScreenX((float)(t.x - w / 2 + w)), v.ToScreenY((float)t.y) };
+            if (r.right > v.area.left && r.left < v.area.right && r.bottom > v.area.top && r.top < v.area.bottom)
+                Gfx::Draw(TreeTexture(), r, &src);
+        }
+    }
+
+protected:
+    void OnGui() override
+    {
+        EditorLevel& L = g_editorLevel;
+        Heading("Trees");
+        std::vector<std::string> sets;
+        for (const TreeSet& s : kTreeSets) sets.push_back(s.title);
+        Choice("Set", m_set, sets);
+        TreeLayer& t = L.trees[m_set];
+        MaskGui(t.mask, kTreeSets[m_set].color);
+
+        Heading("Generation");
+        IntField("Spacing px", t.spacing, kMinTreeSpacing, kMaxTreeSpacing, 4);
+        IntField("Seed", t.seed, 1, 9999);
+        Toggle("Show trees", m_preview);
+
+        std::vector<unsigned> source;
+        for (TreeLayer& layer : L.trees) {
+            if (L.HasMap()) layer.mask.Fit(L.OverlayW(), L.OverlayH());
+            source.insert(source.end(), { layer.mask.Stamp(), (unsigned)layer.spacing, (unsigned)layer.seed });
+        }
+        if (source != m_source) {
+            m_source = source;
+            m_trees = GrowTrees(L.trees);
+            EditorBakeTrees(m_trees);
+        }
+        const TreeSet& set = kTreeSets[m_set];
+        const int count = (int)std::count_if(m_trees.begin(), m_trees.end(), [&](const MapTree& tree) {
+            return tree.kind >= set.firstKind && tree.kind < set.firstKind + set.kinds; });
+        char line[64];
+        snprintf(line, sizeof line, "%d trees, %d in all sets", count, (int)m_trees.size());
+        Label(line, Dim);
+    }
+
+private:
+    std::vector<MapTree> m_trees;
+    std::vector<unsigned> m_source;                   // what m_trees was grown from
+    int  m_set = 0;                                   // in kTreeSets
+    bool m_preview = true;
+};
+
+// ---------------------------------------------------------------------------
 class CTimeLimitWindow : public CLevelEditorWindow
 {
 public:
@@ -692,6 +784,8 @@ protected:
         for (int i = 0; i < 5; ++i) Toggle(turrets[i], t.canBuild[i]);
         Heading("Starting aircraft");
         for (int i = 0; i < 5; ++i) IntField(aircraft[i], t.aircraft[i], 0, 99);
+        Heading("Neutral team");
+        Toggle("Neutral advancers disabled", g_editorLevel.neutralAdvancersDisabled);
     }
 
 private:
@@ -705,6 +799,7 @@ void RegisterDefaultEditorWindows()
     LevelEditor_AddWindow(new CMapWindow);
     LevelEditor_AddWindow(new CCollidersWindow);
     LevelEditor_AddWindow(new COverlayWindow);
+    LevelEditor_AddWindow(new CMapObjectsWindow);
     LevelEditor_AddWindow(new CTimeLimitWindow);
     LevelEditor_AddWindow(new CTeamsWindow);
 }

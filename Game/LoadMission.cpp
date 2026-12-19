@@ -5,6 +5,7 @@
 // state handler GetMapName
 // CGame::LoadMission   (level only; LoadLevel is in LevelMap.cpp)
 #include "LoadMission.h"
+#include "ModLoader.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
 #include "GameFrame.h"
@@ -12,6 +13,7 @@
 #include "Briefing.h"
 #include "SgvPlayer.h"
 #include "Renderer.h"
+#include "Font.h"
 #include "LevelMap.h"
 #include "Script.h"
 #include "Building.h"
@@ -61,9 +63,8 @@ std::string GetMapName(int index)
 // Custom .sowlvl level (land 0 with g_customLevelPath set)
 static EditorLevel s_custom;
 
-static void CustomMissionSettings(const EditorLevel& L)
+void EditorLevelToMission(const EditorLevel& L, SowMissionSettings& m)
 {
-    SowMissionSettings& m = g_mission;
     memset(&m, 0, sizeof m);
     const EditorTeam& t0 = L.teams[0];
     const EditorTeam& t1 = L.teams[1];
@@ -72,6 +73,7 @@ static void CustomMissionSettings(const EditorLevel& L)
     m.v74 = t0.upgradeRate;      m.v78 = t1.upgradeRate;
     m.noType28[0] = t0.advancersDisabled ? 1 : 0;
     m.noType28[1] = t1.advancersDisabled ? 1 : 0;
+    m.noType28[2] = L.neutralAdvancersDisabled ? 1 : 0;
     for (int p = 0; p < 2; ++p) {
         const EditorTeam& t = L.teams[p];
         BYTE* flags = p ? m.p1flags : m.p0flags;
@@ -88,6 +90,24 @@ static void CustomMissionSettings(const EditorLevel& L)
     m.a104 = L.loseOnExpire ? 1 : 0;
 }
 
+void EditorUnitToEdt(const EditorUnit& u, EdtUnit& e)
+{
+    memset(&e, 0, sizeof e);
+    e.type = u.type;
+    e.player = u.team;
+    e.cx = u.tileX;
+    e.cy = u.tileY;
+    e.hp = BuildingTypeMaxHp(u.type);
+    e.healthPct = u.health;
+    e.p14 = u.shootsInfiltrators ? 1 : 0;
+    int* products = &e.p2;
+    for (int i = 0; i < 5; ++i) {
+        products[i] = u.production[i].product;
+        products[i + 5] = u.production[i].product ? EditorMaxUpgrades(u.type) : 0;
+        if (u.production[i].product && u.production[i].unlocked) e.p1 = i + 1;
+    }
+}
+
 // LoadLevel for a custom level: file, settings, map, gfx
 bool LoadCustomLevel(const std::string& path)
 {
@@ -95,12 +115,12 @@ bool LoadCustomLevel(const std::string& path)
     std::string error;
     BinJson j;
     EditorLevel L;
-    if (!j.LoadFile(path.c_str())) error = "Not a .sowlvl file or it is damaged";
-    else if (EditorLevelFromSowLevel(j, L, error) && (!L.HasMap() || L.mapJpg.empty()))
+    if (LoadLevelAsSowLevel(path, j, error) && EditorLevelFromSowLevel(j, L, error) &&
+        (!L.HasMap() || L.mapJpg.empty()))
         error = "The level has no terrain";
     if (error.empty()) {
         s_custom = std::move(L);
-        CustomMissionSettings(s_custom);
+        EditorLevelToMission(s_custom, g_mission);
         ApplyMissionSettings(true, 0);
         g_Map.FreeObjects();
         if (!g_Map.LoadTiles(s_custom.tilesW, s_custom.tilesH, s_custom.cameraX, s_custom.cameraY, s_custom.tiles))
@@ -115,6 +135,8 @@ bool LoadCustomLevel(const std::string& path)
         return false;
     }
     LevelInitPanels();
+    if (!g_dedicated) SetGameTrees(GrowTrees(s_custom.trees));
+    Mods_GameLoad(&j);
     SowLog("LoadLevel: custom %s %dx%d cells, %d units", path.c_str(), g_Map.m_w, g_Map.m_h, (int)s_custom.units.size());
     return true;
 }
@@ -133,19 +155,8 @@ static void CreateCustomUnits()
             if (!CreateUnitObject(u.tileX, u.tileY, u.team, u.type)) ++failed;
             continue;
         }
-        EdtUnit e = {};
-        e.type = u.type;
-        e.player = u.team;
-        e.cx = u.tileX;
-        e.cy = u.tileY;
-        e.healthPct = u.health;
-        e.p14 = u.shootsInfiltrators ? 1 : 0;
-        int* products = &e.p2;
-        for (int i = 0; i < 5; ++i) {
-            products[i] = u.production[i].product;
-            products[i + 5] = u.production[i].product ? EditorMaxUpgrades(u.type) : 0;
-            if (u.production[i].product && u.production[i].unlocked) e.p1 = i + 1;
-        }
+        EdtUnit e;
+        EditorUnitToEdt(u, e);
         if (!CreateEdtBuilding(e)) { ++failed; continue; }
         g_edtUnits.push_back(e);
     }
@@ -155,12 +166,14 @@ static void CreateCustomUnits()
 
 bool LoadMission(const std::string& saveName, int land)
 {
+    g_paused = false;
     const bool custom = land == 0 && !g_customLevelPath.empty();
     FreeProjectiles();                                 // part of ResetGame
     FreeUnits();
     FreeBuildings();
     FreeAircraft();
     FreeClouds();
+    PlayerInput_ResetChains();
     g_Sound.SetActive(false);                          // no sounds while loading
     if (custom ? !LoadCustomLevel(g_customLevelPath) : !LoadLevel(land, saveName))
         return false;
@@ -191,6 +204,7 @@ bool LoadMission(const std::string& saveName, int land)
 
     // Centre the view on the player's HQ: the first building of type 100 (+0x94),
     // at the middle of its footprint (+0x04/+0x08 cell, +0x14/+0x18 size).
+    ResetZoom();
     g_Map.ScrollTo(g_Map.m_viewX[0], g_Map.m_viewY[0], g_curProfile);   // .map start camera
     int me = g_curProfile;
     for (int i = 0; (unsigned)me < MAX_PLAYERS && i < g_buildingCount[me]; ++i) {
@@ -207,6 +221,7 @@ bool LoadMission(const std::string& saveName, int land)
     int n = 0;
     for (int p = 0; p < MAX_PLAYERS; ++p) n += g_buildingCount[p];
     SowLog("LoadMission: land %d, %d buildings", land, n);
+    Mods_PostLevelLoad();
     return true;
 }
 
@@ -229,10 +244,11 @@ bool LoadMission(const std::string& saveName, int land)
 //       then the draw-list flip unless state 7 left
 // ===========================================================================
 // Game logic of one frame (g_ticks ticks); localPlayer -1 = no local input (dedicated server)
-void InGame_Step(int localPlayer)
+void InGame_Step(int localPlayer, bool input)
 {
+    const bool sim = !g_paused;                        // paused: only the local input runs
     // 2. the tick ring
-    for (int t = 0; t < g_ticks && t < TICK_RING; ++t) {
+    for (int t = 0; sim && t < g_ticks && t < TICK_RING; ++t) {
         if (g_tickRing[t] != 0) continue;              // phase 0 only
         if (g_70D70C && !g_71CEFB) TimeLimitStep();
         MissionScriptStep();
@@ -250,7 +266,7 @@ void InGame_Step(int localPlayer)
     NetGame_Update();                                  // orders from the server
     PrepareUnitStep();                                 // NOT original: path-search block map
     for (int p = 0; p < MAX_PLAYERS; ++p) {
-        if (p == localPlayer) {
+        if (p == localPlayer && input) {
             // mouse / input record / controller
             // (keys, mouse)
             // keys scroll keyScroll * ticks; ScrollBy applies it twice.
@@ -267,7 +283,9 @@ void InGame_Step(int localPlayer)
             if (dx || dy) g_Map.ScrollBy(dx, dy, g_curProfile);
             UpdateInGameUI();                          // panel keys / Update / HitTest
             UnitsMouseInput(p);
-        } else if (g_prevSelection == -1 && !g_71CEFB && p != 2 && (!netGame || NetGame_AiControls(p))) {
+        }
+        if (!sim) continue;
+        if (p != localPlayer && g_prevSelection == -1 && !g_71CEFB && p != 2 && (!netGame || NetGame_AiControls(p))) {
             ComputerPlayer(p);
         }
         UpdatePower(p);                                // wind plants
@@ -276,6 +294,7 @@ void InGame_Step(int localPlayer)
         UpdateUnits(p);
         UpdateProjectiles(p);
     }
+    if (!sim) return;
     // 5. the object lists
     // meteor showers  and  are
     // not reconstructed; the effect lists are one list here, except the air
@@ -287,7 +306,22 @@ void InGame_Step(int localPlayer)
     // ---- 6. ----
     if (g_prevSelection == -1 && localPlayer >= 0) CheckMissionEnd();
     RespawnAdvancers();
+    Mods_UpdateTicks(g_ticks);
 }
+
+// bottom-center pause label on a dark box
+static void DrawPauseBanner()
+{
+    static SowFont* s_font = Font_Create(0x1C, true, "Courier New CE", false);
+    const char* t = "P A U Z A";
+    const SIZE sz = Gfx::TextSize(t, s_font);
+    const int x = g_screenW / 2 - sz.cx / 2, y = g_screenH - sz.cy - 90;
+    const RECT box = { x - 16, y - 6, x + sz.cx + 16, y + sz.cy + 6 };
+    Gfx::Fill(box, Gfx::Rgba(0, 0, 0, 170), Gfx::BLEND_ALPHA);
+    Gfx::TextAt(x, y, t, s_font, Gfx::White);
+}
+
+static int LocalPlayer() { return (unsigned)g_curProfile < MAX_PLAYERS ? g_curProfile : 0; }
 
 bool InGame_StateHandler()
 {
@@ -297,24 +331,43 @@ bool InGame_StateHandler()
         g_Sound.PlayMusic(kMusic[Random(4)]);          // (kept while a level track is current)
         g_Map.m_dirty = 1;
     }
-    const int localPlayer = (unsigned)g_curProfile < MAX_PLAYERS ? g_curProfile : 0;
+    const int localPlayer = LocalPlayer();
+    CheckZoom(localPlayer);
     InGame_Step(localPlayer);
+    InGame_Draw();
+    // ESC and the other keys: UpdateInGameUI (InGameUI.cpp)
+    return true;
+}
 
-    // ---- render ----
+void InGame_StepBehindMenu(int state)
+{
+    // options, ESC menu, briefing
+    if (!NetGame_Active() || (state != 14 && state != 20 && state != 26)) return;
+    InGame_Step(LocalPlayer(), false);
+}
+
+void InGame_Draw()
+{
+    const int localPlayer = LocalPlayer();
     g_Map.m_dirty = 1;                                // NOT original: no map-object layer, redraw each frame
     BeginWorldView();                                  // zoomed world layer
     g_Map.Draw();
+    Mods_DrawGround();                                 // e.g. water
+    DrawTreeShadows();
     DrawBuildings();                                   // building pass
-    DrawUnits();                                       // unit pass
+    DrawUnits();                                       // unit pass + trees
     DrawAirStrikeMarkers();                            // queued air strike targets
     DrawAircraftShadows();
     DrawCloudShadows();
     DrawAirUnits(false);
+    Mods_DrawSky();                                    // e.g. smoke
+    Gfx::LightPoint();                                 // mod lights shine on everything above
     DrawProjectiles();
     DrawAirUnits(true);                                // above the projectiles
     DrawHealthBars(localPlayer);                       // raster pass
     DrawAircraft();                                    // sorted by y + air effects
     DrawSatLasers();                                   // satellite lasers
+    Mods_DrawEffects();                                // e.g. lights of the explosions
     DrawSelection(localPlayer);                        // drag-selection rectangle
     DrawBuildingSelection(localPlayer);                // selected building/tower overlay
     DrawSentryPlacement(localPlayer);                  // sentry footprint
@@ -331,8 +384,7 @@ bool InGame_StateHandler()
     }
     EndWorldView();
     DrawInGameUI();                                    // panel/cursor layer
-    // ESC and the other keys: UpdateInGameUI (InGameUI.cpp)
-    return true;
+    if (g_paused) DrawPauseBanner();
 }
 
 // ---------------------------------------------------------------------------

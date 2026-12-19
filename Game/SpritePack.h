@@ -49,6 +49,16 @@ extern CSpritePackage g_SpritePack;
 // Every loaded block is kept in g_spriteBlocks until shutdown.
 bool LoadPs6(std::string name, SowFrame* frames, int maxFrames);
 
+// --- in-between frames of mods (picture only, the game logic never sees them) ---
+// Frames first .. first + count - 1 of a loaded set ("units/cha_blue") are a loop. Reads
+// <dir>NNN_1.png, NNN_2.png ...: shown after frame NNN. Returns the number of pictures loaded.
+int LoadInbetweens(const std::string& set, int first, int count, const std::string& dir, int step = 1, int player = -1);
+bool InbetweensFor(SowFrame from, int player);         // false = only for another player
+// Picture `tick` ticks into a step of `ticks` ticks: from, then its in-betweens (`to` comes next)
+SowFrame FrameBefore(SowFrame from, SowFrame to, int tick, int ticks);
+// The same, but the step has already happened: the in-betweens, then `to`
+SowFrame FrameAfter(SowFrame from, SowFrame to, int tick, int ticks);
+
 // loading bar: adds `size` (or the file's size when 0) to the total
 // and fills [0, total / 40347) x [469, 472) in white while g_loadingBar is set.
 void LoadingProgress(std::string path, DWORD size);

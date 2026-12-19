@@ -17,7 +17,7 @@
 CBriefing     g_Briefing;
 CPlayerConfig g_PlayerCfg;
 int g_curLand = 0;
-std::string g_customLevelPath;                          // picked by "Load .sowlvl"
+std::string g_customLevelPath;                          // picked by "Play .sowlvl or .edt"
 
 // ---- screen resources ----
 static SowSurface* g_pBriefingPic = NULL;     // briefing.srf (world map)
@@ -448,15 +448,15 @@ bool CBriefing::MapScreen()
         DrawSpriteAdd(cx + g_scrollX, cy + g_scrollY, false, g_landsButtons[BTN_BACK], Gfx::Screen, 0);
     if (KeyHit(DIK_ESCAPE)) goto back;
 
-    // "Load .sowlvl" below the map: pick a custom level
+    // "Play .sowlvl or .edt" below the map: pick a custom level
     {
-        const int w = 160, h = 24;
+        const int w = 220, h = 24;
         const int y = min(LayoutY() + LAYOUT_H + 8, g_screenH - h - 8);
         const RECT r = TextUi_Rect(g_screenW / 2 - w / 2, y, w, h);
         const bool hover = TextUi_Hit(r, mx, my);
         TextUi_Box(r, RGB(0, 0, 0), hover ? RGB(255, 255, 255) : RGB(90, 90, 90));
-        TextUi_Label(r, "Load .sowlvl", RGB(255, 255, 255), 16, DT_CENTER);
-        static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
+        TextUi_Label(r, "Play .sowlvl or .edt", RGB(255, 255, 255), 16, DT_CENTER);
+        static const char kFilter[] = "Levels (*.sowlvl;*.edt)\0*.sowlvl;*.edt\0All files\0*.*\0";
         std::string path;
         if (hover && g_mouse.clicked && LevelEditor_PickFile(false, kFilter, "sowlvl", path)) {
             g_customLevelPath = path;

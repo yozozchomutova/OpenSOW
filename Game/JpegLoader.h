@@ -13,10 +13,10 @@ SowSurface* LoadJpegToSurface(const std::string& file, int* outW, int* outH);
 // Loads a picture by its original name (data\pictures\X.srf) as a .jpg from OpenSOWData.
 SowSurface* LoadSrfToSurface(const std::string& file, int* outW, int* outH);
 
-// Same as LoadJpegToSurface, JPEG in memory (custom levels)
-SowSurface* LoadJpegMemToSurface(const BYTE* bytes, int size, int* outW, int* outH);
+// Same picture as 32-bit BGRA (level terrain); false + error box on failure
+bool LoadSrfBgra(const std::string& file, std::vector<DWORD>& px, int& w, int& h);
 
-// Decodes a JPEG in memory to 32-bit BGRA, no error box (level editor import)
+// Decodes a JPEG in memory to 32-bit BGRA, no error box (custom levels, level editor)
 bool DecodeJpegBgra(const BYTE* bytes, int size, std::vector<DWORD>& px, int& w, int& h);
 
 // Converts one 24-bit BGR pixel into the screen's 16-bit format.

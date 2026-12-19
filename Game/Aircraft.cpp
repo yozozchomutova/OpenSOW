@@ -62,6 +62,7 @@ static void AirSound(int slot, int x, int y)
 }
 
 void AddAirEffect(CEffect* e) { s_airEffects.push_back(e); }
+const std::vector<CEffect*>& AirEffects() { return s_airEffects; }
 
 // ===========================================================================
 // ===========================================================================
@@ -250,24 +251,35 @@ bool CAircraft::StepCarryall(int phase)
 // tripler: moves every 5th tick (10 px, less near the target)
 //  hovers over it (+0x84) until the six shots are fired, then leaves at 2 px
 // ===========================================================================
+int CAircraft::TriplerStep() const
+{
+    const int d = abs(m_x - m_tx);
+    if (d < 7)   return m_dropState < 100 ? 0 : 2;
+    if (d < 14)  return 2;
+    if (d < 50)  return 3;
+    if (d < 70)  return 4;
+    if (d < 90)  return 5;
+    if (d < 110) return 6;
+    if (d < 130) return 7;
+    if (d < 150) return 8;
+    if (d < 170) return 9;
+    return 10;
+}
+
+// NOT original: the tripler glides to its next step every tick (picture only)
+int CAircraft::DrawX() const
+{
+    if (m_type != AIR_TRIPLER) return m_x;
+    const int move = TriplerStep() * (m_animDelay - m_animTimer) / (m_animDelay + 1);
+    return m_x + (m_dir ? move : -move);
+}
+
 bool CAircraft::StepTripler()
 {
     if (--m_animTimer < 0) {
         m_animTimer = m_animDelay;
-        const int d = abs(m_x - m_tx);
-        int step = 10;
-        if (d < 170) step = 9;
-        if (d < 150) step = 8;
-        if (d < 130) step = 7;
-        if (d < 110) step = 6;
-        if (d < 90)  step = 5;
-        if (d < 70)  step = 4;
-        if (d < 50)  step = 3;
-        if (d < 14)  step = 2;
-        if (d < 7) {
-            if (m_dropState < 100) { step = 0; m_hover = true; }
-            else step = 2;
-        }
+        const int step = TriplerStep();
+        if (step == 0) m_hover = true;
         m_x += m_dir ? step : -step;
         if (++m_frame >= m_frames) m_frame = 0;
     }
@@ -329,6 +341,7 @@ static void CrashExplosion(int x, int y, int delay, int rx, int ry)
     const int ox = (2 * Rnd(2) - 1) * Rnd(rx);
     e->Init(x + ox, y + oy, delay, g_spr_e_air2, 0, 0x34, 1, true);
     e->m_type = g_bHighDetail ? 6 : 7;
+    e->m_blast = BLAST_BIG;
     AddAirEffect(e);
 }
 
@@ -346,6 +359,19 @@ bool CAircraft::CrashStep()
     for (int k = 0; k < 4; ++k) CrashExplosion(m_x, m_y - m_alt, 4, 100, 50);
     if ((unsigned)m_player < 3) ++g_playerStats[m_player][8];   // +0x20 aircraft lost
     return false;
+}
+
+void DropMeteor(int x, int y, int player)
+{
+    const int kind = Rnd(2) ? 0x18 : 0x19;             // meteor_medium / meteor_small
+    CProjectile* p = new CProjectile;
+    // NOT original (was +300 right / 400 up): start a full map width right and
+    // a full map height up, so the spawn point is never on screen.
+    // Clamped so the path fits the projectile's path buffer (one point per px).
+    const int offX = (std::min)(g_mapW * 32, MAX_PATH_INTS / 2 - 200);
+    const int offY = (std::min)(g_mapH * 32, MAX_PATH_INTS / 2 - 200);
+    p->Init(kind, 500, x + offX, y - offY, x, y, player);
+    AddProjectile(p, 0, -1, -1);
 }
 
 // ===========================================================================
@@ -400,15 +426,7 @@ void CAircraft::Drop(int arg)
     if (m_type == AIR_METEORS) {
         const int dx = Rnd(300) - 150;
         const int dy = Rnd(300) - 150;
-        const int kind = Rnd(2) ? 0x18 : 0x19;         // meteor_medium / meteor_small
-        CProjectile* p = new CProjectile;
-        // NOT original (was +300 right / 400 up): start a full map width right and
-        // a full map height up, so the spawn point is never on screen.
-        // Clamped so the path fits the projectile's path buffer (one point per px).
-        const int offX = (std::min)(g_mapW * 32, MAX_PATH_INTS / 2 - 200);
-        const int offY = (std::min)(g_mapH * 32, MAX_PATH_INTS / 2 - 200);
-        p->Init(kind, 500, m_tx + dx + offX, m_ty + dy - offY, m_tx + dx, m_ty + dy, m_player);
-        AddProjectile(p, 0, -1, -1);
+        DropMeteor(m_tx + dx, m_ty + dy, m_player);
     }
     if (m_type == AIR_FIGHTER) {
         m_dropTimer += 5000;
@@ -464,10 +482,17 @@ void CAircraft::LandUnits(int cx, int cy)
             const int x = cx + dx, y = cy + dy;
             if (x < 0 || y < 0 || x >= MAP_MAX || y >= MAP_MAX) continue;   // NOT original
             if (g_Map.m_ground[x][y] != 0) continue;
-            if (g_Map.m_b1[x][y] != 0) continue;
+            if (g_Map.m_noLanding[x][y] != 0) continue;
             if (g_gridGround1[x * MAP_MAX + y] != 0) continue;
             CreateUnitObject(x, y, m_player, type);
         }
+}
+
+// the body frame or an in-between frame of a mod
+SowFrame CAircraft::TriplerFrame() const
+{
+    return FrameBefore(g_spr_tripler[m_frame % 10], g_spr_tripler[(m_frame + 1) % 10],
+                       m_animDelay - m_animTimer, m_animDelay + 1);
 }
 
 // ===========================================================================
@@ -479,10 +504,10 @@ void CAircraft::DrawShadow(WORD* bits, int pitch)
     switch (m_type) {
     case AIR_BOMBER:   f = (m_dir ? g_spr_bomber_r : g_spr_bomber_l)[m_frame % 10]; break;
     case AIR_CARRYALL: f = g_spr_carryall[m_frame % 20]; break;
-    case AIR_TRIPLER:  f = g_spr_tripler[m_frame % 10];  break;
+    case AIR_TRIPLER:  f = TriplerFrame();              break;
     case AIR_FIGHTER:  f = g_spr_fighter[0];             break;
     }
-    if (f) DrawSpriteShadow(m_x + m_drawX, m_y + m_drawY, f, bits, pitch, true);
+    if (f) DrawSpriteShadow(DrawX() + m_drawX, m_y + m_drawY, f, bits, pitch, true);
 }
 
 // ===========================================================================
@@ -493,7 +518,7 @@ void CAircraft::DrawShadow(WORD* bits, int pitch)
 // ===========================================================================
 void CAircraft::Draw(WORD* bits, int pitch)
 {
-    const int x = m_x + m_drawX, y = m_y + m_drawY - m_alt;
+    const int x = DrawX() + m_drawX, y = m_y + m_drawY - m_alt;
     switch (m_type) {
     case AIR_BOMBER:
         DrawSprite(x, y, false, (m_dir ? g_spr_bomber_r : g_spr_bomber_l)[m_frame % 10], bits, pitch);
@@ -506,7 +531,7 @@ void CAircraft::Draw(WORD* bits, int pitch)
             DrawSpriteAdd(x, y, false, g_spr_carryall_rear[m_frameB % 10], bits, pitch);
         break;
     case AIR_TRIPLER:
-        DrawSprite(x, y, false, g_spr_tripler[m_frame % 10], bits, pitch);
+        DrawSprite(x, y, false, TriplerFrame(), bits, pitch);
         break;
     case AIR_FIGHTER:
         DrawSprite(x, y, false, g_spr_fighter[0], bits, pitch);

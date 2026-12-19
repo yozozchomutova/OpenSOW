@@ -2,6 +2,7 @@
 // the game state to the players. Usage: OpenSOWServer.exe [port]
 // Needs the OpenSOWData folder (built by the game). The first connected player is the host;
 // when the host leaves, the next player in join order takes over.
+// Console commands: type help (kCommands, kCheats).
 #include <enet/enet.h>
 #include "../Game/NetProtocol.h"
 #include "../Game/ServerGame.h"
@@ -14,6 +15,13 @@
 #include <vector>
 #include <algorithm>
 #include <cstring>
+#include <cctype>
+#include <mutex>
+#include <thread>
+#ifndef _WIN32
+#include <cerrno>
+#include <unistd.h>
+#endif
 
 #ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
@@ -24,6 +32,9 @@ using namespace NetProto;
 
 struct Slot : Member {
     ENetPeer* peer = nullptr;               // null for bots
+    bool      wantState = false;            // asked for a full game state
+    uint32_t  stateTick = 0;                // next one not before this tick
+    int32_t   cursorX = -1, cursorY = -1;   // world pixels, -1 = not known yet
 };
 
 static ENetHost*         s_enet;
@@ -185,6 +196,16 @@ static void RemoveSlot(uint32_t id, const char* how)
     BroadcastLobby();
 }
 
+static void Kick(Slot& s, const char* reason)
+{
+    if (s.peer) {
+        ENetPeer* p = s.peer;
+        s.peer = nullptr;                   // its disconnect event is ignored
+        Reject(p, reason);
+    }
+    RemoveSlot(s.id, " was kicked");
+}
+
 // ---- the game ----
 static unsigned long long NowUs()
 {
@@ -208,22 +229,32 @@ static bool StartLevel()
     UpdateServerAi();
     if (!ServerGame_Start(s_levelData)) return false;
     s_tick = 0;
+    for (Slot& s : s_slots) { s.wantState = false; s.stateTick = 0; s.cursorX = s.cursorY = -1; }
     return true;
 }
 
-static void SendSnapshot()
+// Changes to everybody, then the full state to those who asked (both show the same tick)
+static void SendUpdates()
 {
-    const std::vector<uint8_t> snap = ServerGame_Snapshot();
-    Broadcast(Writer(S_SNAPSHOT).U32(s_tick).Raw(snap.data(), snap.size()));
-    if (s_tick == SNAPSHOT_TICKS || s_tick % (SNAPSHOT_TICKS * 12) == 0)    // first, then once a minute
-        printf("Snapshot at tick %u: %u KB\n", s_tick, (unsigned)(snap.size() / 1024));
+    Writer w(S_UPDATE);
+    if (ServerGame_WriteUpdate(w, s_tick % HASH_TICKS == 0)) Broadcast(w);
+
+    std::vector<uint8_t> snap;
+    for (Slot& s : s_slots) {
+        if (!s.peer || !s.wantState || s_tick < s.stateTick) continue;
+        if (snap.empty()) snap = ServerGame_Snapshot();
+        Send(s.peer, Writer(S_SNAPSHOT).U32(s_tick).Raw(snap.data(), snap.size()));
+        s.wantState = false;
+        s.stateTick = s_tick + RESYNC_TICKS;
+        Log("Full state to %s (%s KB)", s.name, std::to_string(snap.size() / 1024));
+    }
 }
 
 // One 1/60 s game tick
 static void RunTick()
 {
     ServerGame_Tick();
-    if (++s_tick % SNAPSHOT_TICKS == 0) SendSnapshot();
+    if (++s_tick % UPDATE_TICKS == 0) SendUpdates();
 }
 
 // ---- messages ----
@@ -295,12 +326,7 @@ static void OnMessage(ENetPeer* p, const ENetPacket* pkt)
         const uint32_t id = r.U32();
         Slot* t = FindById(id);
         if (!isHost || !r.ok || !t || t == me) break;
-        if (t->peer) {
-            ENetPeer* tp = t->peer;
-            t->peer = nullptr;              // its disconnect event is ignored
-            Reject(tp, "Kicked by the host");
-        }
-        RemoveSlot(id, " was kicked");
+        Kick(*t, "Kicked by the host");
         break;
     }
     case C_SET_LEVEL: {
@@ -380,9 +406,14 @@ static void OnMessage(ENetPeer* p, const ENetPacket* pkt)
     case C_CURSOR: {
         const int32_t x = r.I32(), y = r.I32();
         if (!s_inGame || !r.ok) break;
+        me->cursorX = x;
+        me->cursorY = y;
         Broadcast(Writer(S_CURSOR).U32(me->id).I32(x).I32(y), CH_CURSOR, me);
         break;
     }
+    case C_RESYNC:
+        if (s_inGame) me->wantState = true;
+        break;
     case C_SWITCH_TEAM: {
         const int other = me->team == TEAM_BLUE ? TEAM_GREEN : TEAM_BLUE;
         if (TeamCount(other) >= MAX_PER_TEAM) break;
@@ -391,6 +422,202 @@ static void OnMessage(ENetPeer* p, const ENetPacket* pkt)
         BroadcastLobby();
         break;
     }
+    }
+}
+
+// ---- console commands ----
+static std::mutex               s_inputLock;
+static std::vector<std::string> s_input;    // typed lines, run by the main loop
+static int                      s_cheatTeam = TEAM_BLUE;
+
+// Reads the console without stdio: a blocked fgets could hang the exit
+static int ReadConsoleBytes(char* buf, int size)
+{
+#ifdef _WIN32
+    DWORD n = 0;
+    return ReadFile(GetStdHandle(STD_INPUT_HANDLE), buf, (DWORD)size, &n, nullptr) ? (int)n : 0;
+#else
+    ssize_t n;
+    do n = read(STDIN_FILENO, buf, (size_t)size); while (n < 0 && errno == EINTR);
+    return (int)n;
+#endif
+}
+
+static void ConsoleThread()
+{
+    char buf[256];
+    std::string line;
+    for (int n; (n = ReadConsoleBytes(buf, sizeof buf)) > 0; )
+        for (int i = 0; i < n; ++i) {
+            if (buf[i] != '\n') { line += buf[i]; continue; }
+            std::lock_guard<std::mutex> lock(s_inputLock);
+            s_input.push_back(line);
+            line.clear();
+        }
+}
+
+static const char* TeamName(int team) { return team == TEAM_BLUE ? "blue" : "green"; }
+
+static void CmdHelp(const std::string&);
+
+static void CmdStop(const std::string&) { s_quit = true; }
+
+static void CmdBroadcast(const std::string& text)
+{
+    if (text.empty()) printf("Usage: bc <message>\n");
+    else SystemChat(Clean(text, MAX_CHAT));
+}
+
+static void CmdPause(const std::string&)
+{
+    if (!s_inGame) { printf("No game is running\n"); return; }
+    const bool on = !ServerGame_Paused();
+    const Order o = ServerGame_PauseOrder(on);
+    ServerGame_Execute(TEAM_BLUE, o);
+    Writer w(S_ORDERS);
+    w.U8(TEAM_BLUE).U8(1);
+    WriteOrder(w, o);
+    Broadcast(w);
+    Log(on ? "Game paused" : "Game resumed");
+}
+
+// First name that starts with the text (any case)
+static Slot* FindByPrefix(const std::string& text, bool bot)
+{
+    for (Slot& s : s_slots)
+        if (s.bot == bot && s.name.size() >= text.size() &&
+            std::equal(text.begin(), text.end(), s.name.begin(), [](unsigned char a, unsigned char b) {
+                return tolower(a) == tolower(b); })) return &s;
+    return nullptr;
+}
+
+static void CmdKick(const std::string& name)
+{
+    if (name.empty()) { printf("Usage: kick <name>\n"); return; }
+    Slot* t = nullptr;
+    for (Slot& s : s_slots) if (s.name == name) t = &s;
+    if (!t) t = FindByPrefix(name, false);
+    if (!t) t = FindByPrefix(name, true);
+    if (!t) { printf("No player matches \"%s\"\n", name.c_str()); return; }
+    printf("Kicking %s\n", t->name.c_str());
+    Kick(*t, "Kicked by the server");
+}
+
+static void CmdPlayers(const std::string&)
+{
+    for (int team = TEAM_BLUE; team <= TEAM_GREEN; ++team) {
+        printf("Team %s (%d):\n", TeamName(team), TeamCount(team));
+        for (const Slot& s : s_slots)
+            if (s.team == team)
+                printf("  %s%s\n", s.name.c_str(), s.bot ? " [bot]" : &s == Host() ? " [host]" : "");
+    }
+}
+
+static void CmdTeam(const std::string& arg)
+{
+    if (arg == "b" || arg == "blue") s_cheatTeam = TEAM_BLUE;
+    else if (arg == "g" || arg == "green") s_cheatTeam = TEAM_GREEN;
+    else if (!arg.empty()) { printf("Usage: tc <b|g>\n"); return; }
+    printf("Cheats go to team %s\n", TeamName(s_cheatTeam));
+}
+
+struct Command { const char* name; const char* args; const char* help; void (*run)(const std::string&); };
+static const Command kCommands[] = {
+    { "help",    "",          "Lists all commands", CmdHelp },
+    { "stop",    "",          "Kicks everybody and stops the server", CmdStop },
+    { "bc",      "<message>", "Shows a message in everybody's chat", CmdBroadcast },
+    { "pause",   "",          "Pauses / resumes the game", CmdPause },
+    { "kick",    "<name>",    "Kicks a player (the first letters are enough)", CmdKick },
+    { "players", "",          "Lists players and bots of each team", CmdPlayers },
+    { "tc",      "<b|g>",     "Team that gets the cheats: blue or green", CmdTeam },
+};
+
+// Run by RunCheat (InGameUI.cpp)
+struct CheatInfo { const char* name; const char* args; const char* help; };
+static const CheatInfo kCheats[] = {
+    { "gm",  "<n>",  "Credits" },
+    { "gr",  "<n>",  "Research" },
+    { "gf",  "<n>",  "Fighters" },
+    { "gb",  "<n>",  "Bombers" },
+    { "gms", "<n>",  "Meteor showers" },
+    { "gc",  "<n>",  "Carryalls" },
+    { "gt",  "<n>",  "Triplers" },
+    { "gom", "<n>",  "Minutes added to the mission timer" },
+    { "s",   "<id>", "Unit at the cursor of the team's first player" },
+    { "b",   "<id>", "Building at the cursor of the team's first player" },
+};
+
+static void CmdHelp(const std::string&)
+{
+    printf("Commands:\n");
+    for (const Command& c : kCommands) printf("  %-8s%-11s%s\n", c.name, c.args, c.help);
+    printf("Cheats (now for team %s):\n", TeamName(s_cheatTeam));
+    for (const CheatInfo& c : kCheats) printf("  %-8s%-11s%s\n", c.name, c.args, c.help);
+}
+
+// Player whose cursor places units / buildings: own team first, then anybody
+static const Slot* CursorOwner(int team)
+{
+    const Slot* any = nullptr;
+    for (const Slot& s : s_slots) {
+        if (s.cursorX < 0) continue;
+        if (s.team == team) return &s;
+        if (!any) any = &s;
+    }
+    return any;
+}
+
+static void ServerCheat(const std::string& name, const std::string& line)
+{
+    if (!s_inGame) { printf("No game is running\n"); return; }
+    const Slot* c = CursorOwner(s_cheatTeam);
+    if (!c && (name == "s" || name == "b")) { printf("No player cursor known yet\n"); return; }
+    if (!ServerGame_Cheat(s_cheatTeam, line, c ? c->cursorX : 0, c ? c->cursorY : 0)) {
+        printf("Cheat failed (bad value, or no free place at the cursor)\n");
+        return;
+    }
+    if (name == "gom")                      // the timer is only part of the full state
+        for (Slot& s : s_slots) s.wantState = s.peer != nullptr;
+    Log("Cheat for team %s: %s", TeamName(s_cheatTeam), line);
+}
+
+static void RunCommand(const std::string& typed)
+{
+    std::string line = Clean(typed, 512);
+    line.erase(0, line.find_first_not_of(" /"));        // "/gm 5" works too
+    line.erase(line.find_last_not_of(' ') + 1);
+    if (line.empty()) return;
+    const size_t end = line.find(' ');
+    const std::string name = line.substr(0, end);
+    std::string arg = end == std::string::npos ? "" : line.substr(end);
+    arg.erase(0, arg.find_first_not_of(' '));
+
+    for (const Command& c : kCommands) if (name == c.name) { c.run(arg); return; }
+    for (const CheatInfo& c : kCheats) if (name == c.name) { ServerCheat(name, line); return; }
+    printf("Unknown command \"%s\", type help\n", name.c_str());
+}
+
+static void RunConsole()
+{
+    std::vector<std::string> lines;
+    {
+        std::lock_guard<std::mutex> lock(s_inputLock);
+        lines.swap(s_input);
+    }
+    for (const std::string& l : lines) RunCommand(l);
+}
+
+// Kicks everybody and waits up to a second until they know
+static void KickAll(const char* reason)
+{
+    int left = 0;
+    for (Slot& s : s_slots) if (s.peer) { Reject(s.peer, reason); ++left; }
+    const unsigned long long until = NowUs() + 1000000;
+    while (left > 0 && NowUs() < until) {
+        ENetEvent ev;
+        if (enet_host_service(s_enet, &ev, 50) <= 0) continue;
+        if (ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);
+        if (ev.type == ENET_EVENT_TYPE_DISCONNECT && FindByPeer(ev.peer)) --left;
     }
 }
 
@@ -414,7 +641,8 @@ int main(int argc, char** argv)
     if (!s_enet) { printf("Cannot listen on UDP port %d (in use?)\n", port); return 1; }
 
     signal(SIGINT, OnSignal);
-    printf("OpenSOW server (protocol %d) listening on UDP port %d. Ctrl+C to quit.\n", VERSION, port);
+    printf("OpenSOW server (protocol %d) listening on UDP port %d. Type help for commands.\n", VERSION, port);
+    std::thread(ConsoleThread).detach();
 
     const unsigned long long kTickUs = 1000000ull / TICK_RATE;
     unsigned long long nextTick = NowUs();
@@ -442,6 +670,7 @@ int main(int argc, char** argv)
             }
         } while (enet_host_check_events(s_enet, &ev) > 0);
 
+        RunConsole();
         if (!s_inGame) { nextTick = NowUs(); continue; }
         int steps = 0;                      // catch up at most 15 ticks, then resync
         while (s_inGame && NowUs() >= nextTick && steps++ < 15) {
@@ -451,9 +680,7 @@ int main(int argc, char** argv)
         if (NowUs() >= nextTick + kTickUs) nextTick = NowUs();
     }
 
-    for (Slot& s : s_slots)
-        if (s.peer) enet_peer_disconnect(s.peer, 0);
-    enet_host_flush(s_enet);
+    KickAll("Server stopped");
     enet_host_destroy(s_enet);
     ServerGame_Shutdown();
     printf("Server stopped\n");

@@ -12,6 +12,7 @@
 #include "SaveGame.h"
 #include "SaveArchive.h"
 #include "SowGlobals.h"
+#include "GameFrame.h"
 #include "LevelMap.h"
 #include "Briefing.h"
 #include "LoadMission.h"
@@ -22,6 +23,7 @@
 #include "InGameUI.h"
 #include "ComputerPlayer.h"
 #include "Sound.h"
+#include "ModLoader.h"
 #include <vector>
 #include <algorithm>
 
@@ -438,7 +440,7 @@ static CBuilding* BuildingFromRaw(const RawBuilding& r, int p)
         SowLog("Load: building type %d at %d,%d can't be made", a[29], a[0], a[1]);
         return NULL;
     }
-    b->m_state = a[15];  b->m_anim = a[16];  b->m_lastAnim = a[17];  b->m_animTimer = a[18];  b->m_animDelay = a[19];
+    b->m_state = a[15];  b->m_anim = a[16];  b->m_lastAnim = a[17];  b->m_animTimer = min(a[18], b->m_animDelay);   // delay from Init, mods can change it
     b->m_pendingHp = a[20];  b->m_maxHp = a[21];  b->m_hp = a[22];  b->m_78 = a[23];
     b->m_productionCount = a[24];  b->m_144 = a[25];  b->m_upgradeProgress = a[26];
     b->m_seq = a[30];  b->m_seqCount = a[31];  b->m_seqLeft = a[32];  b->m_seqTimer = a[33];
@@ -565,12 +567,12 @@ static void SerializeMap(CSaveAr& ar)
                         if (x >= 0 && y >= 0 && b->Covers(x, y)) stamp[x * MAP_MAX + y] = BuildingIdOf(p, i);
             }
     }
-    for (int x = 0; x < w; ++x)                        // x outer, y inner, 17 bytes a cell
-        for (int y = 0; y < h; ++y) {
+    for (int y = 0; y < h; ++y)                        // y outer, x inner, 17 bytes a cell
+        for (int x = 0; x < w; ++x) {
             const int s = ar.St() ? stamp[x * MAP_MAX + y] : 0;
             WORD id = m.m_id[x][y];
-            DWORD gr = s ? (DWORD)s : m.m_ground[x][y], air = m.m_air[x][y], d3 = s ? (DWORD)s : m.m_d3[x][y];
-            BYTE b0 = m.m_b0[x][y], b1 = m.m_b1[x][y], b2 = s ? 1 : m.m_b2[x][y];
+            DWORD gr = s ? (DWORD)s : m.m_ground[x][y], air = m.m_air[x][y], d3 = s ? (DWORD)s : m.m_buildingAt[x][y];
+            BYTE b0 = m.m_fog[x][y], b1 = m.m_noLanding[x][y], b2 = s ? 1 : m.m_noBuild[x][y];
             ar.W(id);  ar.I(gr);  ar.I(air);  ar.U8(b0);  ar.U8(b1);  ar.U8(b2);  ar.I(d3);
         }
     BYTE has = 1;
@@ -670,6 +672,7 @@ void SerializeGameState(SowArchive& arc, bool snapshot)
     }
     if (snapshot) {                                    // NOT original: the game clock
         ar.I(g_tickPhase);  ar.I(g_clockSec);  ar.I(g_clockTick);  ar.I(g_clockTotal);
+        ar.B(g_paused);
     }
 
     ar.Skip(0);                                        // random table index (the port uses rand())
@@ -842,5 +845,6 @@ void SerializeGameState(SowArchive& arc, bool snapshot)
             g_Map.ScrollTo(g_Map.m_viewX[me], g_Map.m_viewY[me], me);
         }
         g_Sound.SetActive(true);
+        if (!snapshot) Mods_PostLevelLoad();
     }
 }

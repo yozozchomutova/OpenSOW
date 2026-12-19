@@ -15,6 +15,7 @@ bool NetGame_AiControls(int player);    // computer player runs for this player
 // Dedicated server: which players the AI plays, and running an order from a client
 void NetGame_SetServerAi(int player, bool on);
 void NetGame_Execute(int player, const NetProto::Order& o);
+NetProto::Order NetGame_PauseOrder(bool on);
 
 // Whole game state, zlib-packed (u32 raw size + data). Loading keeps the local
 // camera and selection; false if the data is damaged.
@@ -27,6 +28,9 @@ void SubmitOrder(CMobileUnit* u, const CMobileUnit::Command& c, bool queue);
 bool SubmitSentry(int player, int type, int cx, int cy);
 bool SubmitAirStrike(int player, int type, int x, int y);
 bool SubmitRally(int player, class CBuilding* b, int x, int y);
+bool SubmitUpgrade(int player, class CBuilding* b, int slot);
+void SubmitStepBack(CMobileUnit* u);
+void SubmitPause(bool on);              // multiplayer: pauses / resumes everybody
 
 // In-game chat; team -1 = server message
 void NetGame_SendChat(const std::string& text);

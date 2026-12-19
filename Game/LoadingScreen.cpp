@@ -2,6 +2,7 @@
 // state handler: adapting.srf + loading bar, all game sprites
 // Everything is read from the sprite package (SpritePack.cpp).
 #include "LoadingScreen.h"
+#include "ModLoader.h"
 #include "SpritePack.h"
 #include "SowGlobals.h"
 #include "OpenSOWApp.h"
@@ -13,6 +14,7 @@
 
 SowFrame g_unitBlue [UNIT_KINDS][150];
 SowFrame g_unitGreen[UNIT_KINDS][150];
+SowFrame g_unitShadow[UNIT_KINDS][150];
 SowFrame g_chBlue   [CH_KINDS][200];
 SowFrame g_chGreen  [CH_KINDS][200];
 SowFrame g_chBlueSmoke [CH_KINDS][40];
@@ -134,6 +136,8 @@ static bool LoadAllSprites()
         std::string n = kUnitNames[i];
         if (!LoadPs6(n + "_blue", g_unitBlue[i], 150)) return false;
         if (!LoadPs6(n + "_gren", g_unitGreen[i], 150)) return false;
+        if (PackFileExists(n + "_blue.sha") &&
+            !LoadPs6(n + "_blue.sha", g_unitShadow[i], 150)) return false;
     }
     LoadingSetStage("Loading aircraft...");
     for (int i = 0; i < CH_KINDS; ++i) {
@@ -206,6 +210,7 @@ bool LoadingScreen_StateHandler()
 
     if (s_71D138) { free(s_71D138); s_71D138 = NULL; }
     g_loadingBar = false;
+    Mods_PostLoad();
     SetGameState(23);                                  // intro logos, see Intro.cpp
     // CWnd::FromHandle(::SetActiveWindow(m_hWnd)); SetFocus()
     return true;

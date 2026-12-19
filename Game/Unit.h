@@ -43,6 +43,15 @@ public:
 
     int  m_cx, m_cy;                                   // +0x0C / +0x10  cell
     int  m_x, m_y;                                     // +0x14 / +0x18  pixels, cell centre
+    // multiplayer: the drawn position glides to a corrected m_x / m_y
+    float m_smoothX = 0, m_smoothY = 0;
+    int  DrawX() const { return m_x + (int)m_smoothX; }
+    int  DrawY() const { return m_y + (int)m_smoothY; }
+    unsigned m_serial = 0;                             // unique, slots are reused
+    bool m_netKill = false;                            // multiplayer client: the server says it died
+    void SmoothFrom(int drawnX, int drawnY);           // glide from there
+    void NetPlace(int x, int y, int nextCx, int nextCy);
+    void NetOrder(int order, int x, int y, bool reverse);
     int  m_type;                                       // +0x40
     int  m_player;                                     // +0x44
     bool m_dead;                                       // +0x2C  (the draw passes skip it)
@@ -67,6 +76,10 @@ public:
     bool m_airborne;                                   // +0x4B
     int  m_fireSound;                                  // sound slot, -1 none
     bool m_hasGfx, m_hasBody;                          // parts +0x04 / +0x08 present
+
+    // NOT original: last turn step seen by the drawing, for in-between frames
+    struct Turn { int from = -1, dir = -1, start = 0; void See(int now); int Ticks() const; };
+    Turn m_gfxTurn, m_bodyTurn;
 
     // body part (0x174)
     int  m_bodyKind;                                   // body +0x1C  kChNames index
@@ -207,7 +220,9 @@ extern CMobileUnit* g_units[3][MAX_UNITS];
 extern int    g_unitCount[3];
 
 // CreateObject(cx, cy, player, type, id): first free slot (id 0)
+// NULL on a multiplayer client: the server sends new units, SpawnUnitAt makes them
 CMobileUnit* CreateUnitObject(int cx, int cy, int player, int type);
+CMobileUnit* SpawnUnitAt(int player, int slot, int type, int x, int y);   // pixels; replaces what was there
 void   FreeUnits();
 // The unit pass of (for every object), back buffer locked here
 void   DrawUnits();
@@ -224,6 +239,8 @@ CMobileUnit* UnitById(int id);
 void   SetTurretParent(CMobileUnit* u, class CBuilding* b);
 class CBuilding* TurretParent(const CMobileUnit* u);
 
+// the building (alive or ruin) whose footprint holds the cell
+class CBuilding* BuildingOnCell(int cx, int cy);
 // on every advancer whose action targets building b
 void   ClearEngineersOn(const class CBuilding* b, int doneEvent);
 // terrain / building block map of the path search (rebuilt every unit step)

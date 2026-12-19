@@ -12,10 +12,12 @@ struct SowDataset
     std::string folder;         // folder name (also its id)
     std::string dir;            // full path, trailing '/'
     std::string name, author, description, version;
+    std::string gameVersion;     // original game version Stock_DS was built from ("1.3" / "1.6")
+    std::string dll;            // code mod library in dir ("MeteorStorm.dll"), empty = assets only
     bool enabled = true;
 };
 
-// Scans OpenSOWData and reads datasetsSave.json (new datasets are enabled, added last).
+// Scans OpenSOWData and reads datasetsSave.json (new datasets are enabled, code mods disabled; added last).
 void Datasets_Load();
 // Writes datasetsSave.json and rebuilds the search order from Datasets_List().
 void Datasets_Save();

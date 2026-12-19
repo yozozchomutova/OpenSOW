@@ -46,16 +46,35 @@ struct Vertex { float x, y, u, v; Color c; };
 enum { STENCIL_OFF, STENCIL_TEST, STENCIL_WRITE, STENCIL_KINDS };   // pipeline per kind
 struct Stencil { BYTE kind, cmp, write, ref; };
 inline bool operator==(const Stencil& a, const Stencil& b) { return !memcmp(&a, &b, sizeof a); }
-struct Batch { Texture* tex; Blend blend; Stencil st; UINT first, count; };
+struct Instance { float rect[4], uv[4]; Color c; float extra[4]; };   // sprite_inst.vert
+struct ShaderFrame { float seconds = 0, zoom = 1, x = 0, y = 0; float params[SHADER_PARAMS] = {}; };
+struct Push { float xf[4]; ShaderFrame frame; };
+static_assert(sizeof(Push) <= 128, "more than every GPU supports");
+enum Layer : BYTE { LAYER_SCENE, LAYER_LIGHT, LAYER_WARP };
+struct Batch { Texture* tex; Blend blend; Stencil st; UINT first, count; Shader* shader; int frame; bool instanced, glow; Layer layer; };
+struct Target { Texture* tex = nullptr; VkFramebuffer fb = VK_NULL_HANDLE; };
 struct DepthImage { VkImage img = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; Alloc mem; };
 struct Buffer { VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; void* map = nullptr; VkDeviceSize cap = 0; };
 struct Upload { Texture* t; std::vector<BYTE> px; int rowBytes; };   // rows tightly packed
 struct Capture { Texture* src; Texture* dst; };
 struct DescPool { VkDescriptorPool pool; int used; };
 
+// Pipelines are made on first use, for every device again
+struct Shader
+{
+    std::vector<uint32_t> vert, frag;                // empty = built-in
+    float params[SHADER_PARAMS] = {};
+    unsigned gen = 0;
+    bool failed = false;
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkPipeline pipes[2][STENCIL_KINDS + 1][BLEND_COUNT] = {};   // [instanced][stencil kind or FLOAT_PASS]
+};
+
 static const VkDeviceSize kBlockSize = 32 << 20;
 static const int kPoolSets = 1024;
 static const VkFormat kSceneFormat = VK_FORMAT_B8G8R8A8_UNORM;
+static const VkFormat kFloatFormat = VK_FORMAT_R16G16B16A16_SFLOAT;   // light, glow and warp maps
+enum { FLOAT_PASS = STENCIL_KINDS, BLEND_MULADD = BLEND_COUNT };      // MULADD: dst + dst * src
 
 static VkInstance               s_inst;
 static VkDebugUtilsMessengerEXT s_messenger;
@@ -81,12 +100,12 @@ static VkFormat                 s_stencilFormat;
 static DepthImage               s_stencil;           // scene masks
 static VkDescriptorSetLayout    s_setLayout;
 static VkPipelineLayout         s_pipeLayout;
-static VkShaderModule           s_vs, s_fs;
+static VkShaderModule           s_vs, s_fs, s_instVs;
 static VkSampler                s_sampler;
 static VkPhysicalDeviceMemoryProperties s_memProps;
 static std::vector<DescPool>  s_pools;
 static std::vector<MemBlock*> s_blocks;
-static Buffer s_vb, s_staging;
+static Buffer s_vb, s_ib, s_staging;
 static SDL_Window* s_window;
 static unsigned s_gen = 1;
 static bool s_failed, s_lastVsynced;
@@ -96,14 +115,33 @@ static VkFramebuffer s_sceneFb;
 static UINT s_overlayFrom = UINT_MAX;                // first overlay batch
 static float s_scale = 1.f;                          // SetWorldScale
 
+// Battlefield effects: made on first use
+static Target s_world, s_lightMap, s_warpMap, s_glowMap, s_blur[2];
+static VkRenderPass     s_floatPass;
+static VkPipelineLayout s_postLayout;                // three textures
+static VkShaderModule   s_lightMapFs, s_blurFs, s_postFs;
+static VkPipeline       s_floatPipes[BLEND_COUNT], s_lightMul, s_lightAdd, s_blurPipe, s_postPipe;
+static bool s_fxFailed;
+static UINT s_lightAt = UINT_MAX, s_worldEnd = UINT_MAX;   // batch indices
+static float s_bloom;
+static bool s_glowOn;
+static std::vector<Glow> s_glows;
+
 static std::vector<Vertex> s_verts;
 static std::vector<Batch>  s_batches;
+static std::vector<Instance> s_instances;
+static std::vector<ShaderFrame> s_frames;            // shader inputs used by the queued batches
+static ShaderFrame s_frame;
+static Shader* s_shader;                             // UseShader
+static std::unordered_set<Shader*> s_shaders;
 static Stencil s_test = { STENCIL_OFF, 0, 0, 0 };    // MaskTest
 struct SurfaceTex { Texture* tex = nullptr; bool pending = false; };
 
 static Texture* s_white;
 static std::unordered_map<SowFrame, Texture*>    s_sprites, s_masks, s_shapes;
 static std::unordered_map<SowFrame, std::vector<RECT>> s_maskRects;   // StampMask geometry
+static std::unordered_map<SowFrame, Glow> s_frameGlows;
+static std::unordered_map<SowFrame, Texture*> s_smokes, s_contacts;
 static std::unordered_map<std::string, Texture*> s_texts;
 static std::unordered_map<const SowSurface*, SurfaceTex> s_surfaces;   // uploaded at Present
 static std::unordered_set<Texture*> s_live;          // textures holding GPU objects
@@ -362,6 +400,22 @@ static void DestroyPipes(VkPipeline* p, int n = BLEND_COUNT)
     for (int i = 0; i < n; ++i) { vkDestroyPipeline(s_dev, p[i], NULL); p[i] = VK_NULL_HANDLE; }
 }
 
+static Shader s_builtIn;                             // instanced draws without a custom shader
+
+// The GPU must not be using it
+static void DestroyShaderGpu(Shader& s)
+{
+    if (s_dev && s.gen == s_gen) {
+        DestroyPipes(&s.pipes[0][0][0], 2 * (STENCIL_KINDS + 1) * BLEND_COUNT);
+        vkDestroyShaderModule(s_dev, s.vs, NULL);
+        vkDestroyShaderModule(s_dev, s.fs, NULL);
+    }
+    memset(s.pipes, 0, sizeof s.pipes);
+    s.vs = s.fs = VK_NULL_HANDLE;
+    s.gen = 0;
+    s.failed = false;
+}
+
 static void DestroyStencil()
 {
     if (s_dev) {
@@ -370,6 +424,39 @@ static void DestroyStencil()
         ReleaseMemory(s_stencil.mem);
     }
     s_stencil = DepthImage();
+}
+
+// The GPU must be done with them
+static void DestroyTargets()
+{
+    for (Target* t : { &s_world, &s_lightMap, &s_warpMap, &s_glowMap, &s_blur[0], &s_blur[1] }) {
+        if (s_dev) vkDestroyFramebuffer(s_dev, t->fb, NULL);
+        t->fb = VK_NULL_HANDLE;
+        FreeTexture(t->tex);
+    }
+}
+
+static void DestroyFx()
+{
+    if (s_dev) {
+        DestroyPipes(s_floatPipes);
+        for (VkPipeline* p : { &s_lightMul, &s_lightAdd, &s_blurPipe, &s_postPipe }) DestroyPipes(p, 1);
+        for (VkShaderModule m : { s_lightMapFs, s_blurFs, s_postFs }) vkDestroyShaderModule(s_dev, m, NULL);
+        vkDestroyPipelineLayout(s_dev, s_postLayout, NULL);
+        vkDestroyRenderPass(s_dev, s_floatPass, NULL);
+    }
+    s_lightMapFs = s_blurFs = s_postFs = VK_NULL_HANDLE;
+    s_postLayout = VK_NULL_HANDLE;
+    s_floatPass = VK_NULL_HANDLE;
+    s_fxFailed = false;
+}
+
+static void ResetFrameFx()
+{
+    s_lightAt = s_worldEnd = UINT_MAX;
+    s_bloom = 0.f;
+    s_glowOn = false;
+    s_glows.clear();
 }
 
 static void DestroySwapPass()
@@ -384,7 +471,11 @@ void Shutdown()
 {
     s_verts.clear();
     s_batches.clear();
+    s_instances.clear();
+    s_frames.clear();
+    s_shader = nullptr;
     s_overlayFrom = UINT_MAX;
+    ResetFrameFx();
     s_test = { STENCIL_OFF, 0, 0, 0 };
     s_uploads.clear();
     s_captures.clear();
@@ -393,6 +484,8 @@ void Shutdown()
         vkDestroyFramebuffer(s_dev, s_sceneFb, NULL);
     }
     s_sceneFb = VK_NULL_HANDLE;
+    DestroyTargets();
+    DestroyFx();
     DestroyStencil();
     ClearCaches();
     DestroyAll(s_garbage);
@@ -405,15 +498,19 @@ void Shutdown()
         DestroySwapPass();
         vkDestroySwapchainKHR(s_dev, s_swap, NULL);
         DestroyPipes(&s_scenePipes[0][0], STENCIL_KINDS * BLEND_COUNT);
+        for (Shader* s : s_shaders) DestroyShaderGpu(*s);
+        DestroyShaderGpu(s_builtIn);
         vkDestroyRenderPass(s_dev, s_scenePass, NULL);
         vkDestroyPipelineLayout(s_dev, s_pipeLayout, NULL);
         vkDestroyDescriptorSetLayout(s_dev, s_setLayout, NULL);
         vkDestroyShaderModule(s_dev, s_vs, NULL);
         vkDestroyShaderModule(s_dev, s_fs, NULL);
+        vkDestroyShaderModule(s_dev, s_instVs, NULL);
         vkDestroySampler(s_dev, s_sampler, NULL);
         for (DescPool& p : s_pools) vkDestroyDescriptorPool(s_dev, p.pool, NULL);
         for (MemBlock* b : s_blocks) { vkFreeMemory(s_dev, b->mem, NULL); delete b; }
         FreeBuffer(s_vb);
+        FreeBuffer(s_ib);
         FreeBuffer(s_staging);
         vkDestroyCommandPool(s_dev, s_cmdPool, NULL);
         vkDestroyFence(s_dev, s_frameFence, NULL);
@@ -426,7 +523,7 @@ void Shutdown()
     s_scenePass = VK_NULL_HANDLE;
     s_pipeLayout = VK_NULL_HANDLE;
     s_setLayout = VK_NULL_HANDLE;
-    s_vs = s_fs = VK_NULL_HANDLE;
+    s_vs = s_fs = s_instVs = VK_NULL_HANDLE;
     s_sampler = VK_NULL_HANDLE;
     s_cmdPool = VK_NULL_HANDLE;
     s_cmd = VK_NULL_HANDLE;
@@ -627,6 +724,7 @@ static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sam
     dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;         // earlier sampling / acquire before writing
     dep[0].dstSubpass = 0;
     dep[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | tests;
+    dep[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | (hasStencil ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
     dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | tests;
     dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
         (hasStencil ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
@@ -647,23 +745,27 @@ static VkRenderPass CreatePass(VkFormat fmt, VkImageLayout finalLayout, bool sam
     return Ok(vkCreateRenderPass(s_dev, &ri, NULL, &pass)) ? pass : VK_NULL_HANDLE;
 }
 
-// One pipeline per blend mode; stencil = STENCIL_* kind, -1 for a pass without stencil
-static bool CreatePipelines(VkRenderPass pass, VkPipeline* out, int stencil = -1)
+// stencil = STENCIL_* kind, -1 for a pass without stencil
+static VkPipeline CreatePipeline(VkRenderPass pass, int stencil, int blend, VkShaderModule vs, VkShaderModule fs, bool instanced,
+                                 VkPipelineLayout layout = VK_NULL_HANDLE)
 {
     VkPipelineShaderStageCreateInfo st[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO },
                                               { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
-    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = s_vs; st[0].pName = "main";
-    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = s_fs; st[1].pName = "main";
-    const VkVertexInputBindingDescription bind = { 0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX };
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = vs; st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs; st[1].pName = "main";
+    const VkVertexInputBindingDescription bind[2] = { { 0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX },
+                                                      { 1, sizeof(Instance), VK_VERTEX_INPUT_RATE_INSTANCE } };
     const VkVertexInputAttributeDescription attr[3] = {
         { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 },
         { 1, 0, VK_FORMAT_R32G32_SFLOAT, 8 },
         { 2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 } };
+    VkVertexInputAttributeDescription inst[4];
+    for (uint32_t i = 0; i < 4; ++i) inst[i] = { i, 1, VK_FORMAT_R32G32B32A32_SFLOAT, i * 16 };
     VkPipelineVertexInputStateCreateInfo vin = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     vin.vertexBindingDescriptionCount = 1;
-    vin.pVertexBindingDescriptions = &bind;
-    vin.vertexAttributeDescriptionCount = 3;
-    vin.pVertexAttributeDescriptions = attr;
+    vin.pVertexBindingDescriptions = &bind[instanced];
+    vin.vertexAttributeDescriptionCount = instanced ? 4 : 3;
+    vin.pVertexAttributeDescriptions = instanced ? inst : attr;
     VkPipelineInputAssemblyStateCreateInfo ia = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -705,22 +807,103 @@ static bool CreatePipelines(VkRenderPass pass, VkPipeline* out, int stencil = -1
     pi.pColorBlendState = &cb;
     pi.pDepthStencilState = stencil < 0 ? NULL : &dss;
     pi.pDynamicState = &ds;
-    pi.layout = s_pipeLayout;
+    pi.layout = layout ? layout : s_pipeLayout;
     pi.renderPass = pass;
-    for (int i = 0; i < BLEND_COUNT; ++i) {
-        ba.blendEnable = i != BLEND_OPAQUE;
-        ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = i >= BLEND_ADD ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        ba.colorBlendOp = i == BLEND_SUB ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
-        ba.alphaBlendOp = VK_BLEND_OP_ADD;
-        ba.colorWriteMask = stencil == STENCIL_WRITE ? 0 :   // stamps touch the stencil only
-            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        if (!Ok(vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, &pi, NULL, &out[i]))) {
-            out[i] = VK_NULL_HANDLE;
-            return false;
-        }
+    ba.blendEnable = blend != BLEND_OPAQUE;
+    ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = blend >= BLEND_ADD ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    if (blend == BLEND_MULADD) {
+        ba.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     }
+    ba.colorBlendOp = blend == BLEND_SUB ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
+    ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    ba.colorWriteMask = stencil == STENCIL_WRITE ? 0 :       // stamps touch the stencil only
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipeline p = VK_NULL_HANDLE;
+    return Ok(vkCreateGraphicsPipelines(s_dev, VK_NULL_HANDLE, 1, &pi, NULL, &p)) ? p : VK_NULL_HANDLE;
+}
+
+// One pipeline per blend mode with the built-in shaders
+static bool CreatePipelines(VkRenderPass pass, VkPipeline* out, int stencil = -1)
+{
+    for (int i = 0; i < BLEND_COUNT; ++i)
+        if (!(out[i] = CreatePipeline(pass, stencil, i, s_vs, s_fs, false))) return false;
     return true;
+}
+
+static VkShaderModule CreateModule(const uint32_t* code, size_t bytes)
+{
+    VkShaderModuleCreateInfo mi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    mi.codeSize = bytes;
+    mi.pCode = code;
+    VkShaderModule m = VK_NULL_HANDLE;
+    return Ok(vkCreateShaderModule(s_dev, &mi, NULL, &m)) ? m : VK_NULL_HANDLE;
+}
+
+// ---------------------------------------------------------------------------
+// Custom shaders
+// ---------------------------------------------------------------------------
+
+// Pipeline of a batch, stencil = its kind or FLOAT_PASS; null = it can't be made
+static VkPipeline ShaderPipe(Shader& s, bool instanced, int stencil, int blend)
+{
+    if (s.gen != s_gen) {                            // first use on this device
+        DestroyShaderGpu(s);
+        s.gen = s_gen;
+        if (!s.vert.empty()) s.failed |= !(s.vs = CreateModule(s.vert.data(), s.vert.size() * 4));
+        if (!s.frag.empty()) s.failed |= !(s.fs = CreateModule(s.frag.data(), s.frag.size() * 4));
+    }
+    if (s.failed) return VK_NULL_HANDLE;
+    VkPipeline& p = s.pipes[instanced][stencil][blend];
+    if (!p) {
+        const bool scene = stencil != FLOAT_PASS;
+        p = CreatePipeline(scene ? s_scenePass : s_floatPass, scene ? stencil : -1, blend, s.vs ? s.vs : instanced ? s_instVs : s_vs, s.fs ? s.fs : s_fs, instanced);
+        if (!p) { s.failed = true; SowLog("Shader: cannot create a pipeline"); }
+    }
+    return p;
+}
+
+Shader* CreateShader(const void* vert, size_t vertBytes, const void* frag, size_t fragBytes)
+{
+    Shader* s = new Shader;
+    auto copy = [](std::vector<uint32_t>& out, const void* code, size_t bytes) {
+        if (!code || !bytes) return true;
+        out.resize(bytes / 4);
+        memcpy(out.data(), code, out.size() * 4);
+        return bytes % 4 == 0 && out.size() > 5 && out[0] == 0x07230203;
+    };
+    if (!copy(s->vert, vert, vertBytes) || !copy(s->frag, frag, fragBytes)) { delete s; return nullptr; }
+    s_shaders.insert(s);
+    return s;
+}
+
+void FreeShader(Shader*& s)
+{
+    if (!s) return;
+    if (s_dev && s->gen == s_gen) vkDeviceWaitIdle(s_dev);
+    for (size_t i = s_batches.size(); i-- > 0;)      // queued draws fall back to the built-in one
+        if (s_batches[i].shader == s) s_batches[i].shader = nullptr;
+    if (s_shader == s) s_shader = nullptr;
+    DestroyShaderGpu(*s);
+    s_shaders.erase(s);
+    delete s;
+    s = nullptr;
+}
+
+void SetShaderParams(Shader* s, const float* values, int count)
+{
+    if (!s) return;
+    for (int i = 0; i < SHADER_PARAMS; ++i) s->params[i] = i < count ? values[i] : 0.f;
+}
+
+void UseShader(Shader* s) { s_shader = s; }
+
+void SetShaderFrame(float seconds, float mapX, float mapY)
+{
+    s_frame.seconds = seconds;
+    s_frame.x = mapX;
+    s_frame.y = mapY;
 }
 
 static bool CreateDevice(SDL_Window* window)
@@ -793,21 +976,16 @@ static bool CreateDevice(SDL_Window* window)
     VkDescriptorSetLayoutCreateInfo sli = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     sli.bindingCount = 1;
     sli.pBindings = &bind;
-    const VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT, 0, 16 };   // float4 xf
+    const VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push) };
     VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     pli.setLayoutCount = 1;
     pli.pSetLayouts = &s_setLayout;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
-    VkShaderModuleCreateInfo vsi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    vsi.codeSize = sizeof kSpriteVert;
-    vsi.pCode = kSpriteVert;
-    VkShaderModuleCreateInfo fsi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    fsi.codeSize = sizeof kSpriteFrag;
-    fsi.pCode = kSpriteFrag;
     if (!Ok(vkCreateDescriptorSetLayout(s_dev, &sli, NULL, &s_setLayout)) ||
         !Ok(vkCreatePipelineLayout(s_dev, &pli, NULL, &s_pipeLayout)) ||
-        !Ok(vkCreateShaderModule(s_dev, &vsi, NULL, &s_vs)) || !Ok(vkCreateShaderModule(s_dev, &fsi, NULL, &s_fs)))
+        !(s_vs = CreateModule(kSpriteVert, sizeof kSpriteVert)) || !(s_fs = CreateModule(kSpriteFrag, sizeof kSpriteFrag)) ||
+        !(s_instVs = CreateModule(kSpriteInstVert, sizeof kSpriteInstVert)))
         return false;
 
     // stencil for the scene masks: the smallest format the GPU renders to
@@ -1039,12 +1217,12 @@ Color Rgb565(WORD c)
 
 // RLE frame (format in Sprites.h) -> BGRA, skipped runs transparent.
 // FRAME_MASK carries no pixel data, FRAME_SHAPE ignores it: copied runs become white.
-enum { FRAME_SPRITE, FRAME_MASK, FRAME_SHAPE };
-static Texture* DecodeFrame(SowFrame f, int mode)
+enum { FRAME_SPRITE, FRAME_MASK, FRAME_SHAPE, FRAME_SMOKE, FRAME_CONTACT };
+static std::vector<DWORD> FramePixels(SowFrame f, int mode, int& w, int& h)
 {
-    const bool white = mode != FRAME_SPRITE, data = mode != FRAME_MASK;
+    const bool white = mode == FRAME_MASK || mode == FRAME_SHAPE, data = mode != FRAME_MASK;
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
-    const int w = (WORD)hd->w + 1, h = (WORD)hd->h;
+    w = (WORD)hd->w + 1; h = (WORD)hd->h;
     std::vector<DWORD> px((size_t)w * h, 0);
     const WORD* d = (const WORD*)f;
     const WORD* rowOfs = (const WORD*)(f + 0x10);
@@ -1062,7 +1240,80 @@ static Texture* DecodeFrame(SowFrame f, int mode)
             x += n;
         }
     }
+    return px;
+}
+
+// The lower outline of a picture as a blurred black band, CONTACT_PAD pixels larger on every side
+enum { CONTACT_PAD = 12 };
+static std::vector<DWORD> ContactPixels(const std::vector<DWORD>& px, int& w, int& h)
+{
+    const int W = w + 2 * CONTACT_PAD, H = h + 2 * CONTACT_PAD;
+    std::vector<int> low(w, -1);                     // lowest pixel of each column
+    int base = 0;
+    for (int x = 0; x < w; ++x)
+        for (int y = h - 1; y >= 0; --y)
+            if (px[(size_t)y * w + x] >> 24) { low[x] = y; base = max(base, y); break; }
+    std::vector<float> a((size_t)W * H, 0.f), b(a.size());
+    for (int x = 0; x < w; ++x) {
+        if (low[x] < 0) continue;
+        const float weight = min(1.f, 2.f * (1.f - (base - low[x]) / (0.6f * h)));   // high parts hang in the air
+        for (int y = max(0, low[x] - 8); weight > 0.f && y <= low[x] + 5; ++y)
+            a[(size_t)(y + CONTACT_PAD) * W + x + CONTACT_PAD] = weight;
+    }
+    auto blur = [&](int step, int count, int lines, int lineStep) {
+        const int r = 3;
+        for (int l = 0; l < lines; ++l)
+            for (int i = 0; i < count; ++i) {
+                float sum = 0.f;
+                for (int k = max(0, i - r); k <= min(count - 1, i + r); ++k) sum += a[(size_t)l * lineStep + (size_t)k * step];
+                b[(size_t)l * lineStep + (size_t)i * step] = sum / (2 * r + 1);
+            }
+        a.swap(b);
+    };
+    for (int pass = 0; pass < 2; ++pass) { blur(1, W, H, W); blur(W, H, W, 1); }
+    std::vector<DWORD> out(a.size());
+    for (size_t i = 0; i < a.size(); ++i) out[i] = (DWORD)(a[i] * 255.f + 0.5f) << 24;
+    w = W; h = H;
+    return out;
+}
+
+static Texture* DecodeFrame(SowFrame f, int mode)
+{
+    int w, h;
+    std::vector<DWORD> px = FramePixels(f, mode, w, h);
+    if (mode == FRAME_SMOKE)
+        for (DWORD& c : px) c = max(max((c >> 16) & 255, (c >> 8) & 255), c & 255) << 24 | 0xFFFFFF;
+    if (mode == FRAME_CONTACT) px = ContactPixels(px, w, h);
     return CreateTextureBGRA(px.data(), w, h);
+}
+
+// Middle (from the hotspot), size and average color of a frame's lit pixels; radius 0 = dark
+static const Glow& FrameGlow(SowFrame f)
+{
+    auto it = s_frameGlows.find(f);
+    if (it != s_frameGlows.end()) return it->second;
+    Glow& g = s_frameGlows[f] = Glow{};
+    int w, h;
+    const std::vector<DWORD> px = FramePixels(f, FRAME_SPRITE, w, h);
+    double sx = 0, sy = 0, total = 0, rgb[3] = {};
+    int lit = 0;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const DWORD c = px[(size_t)y * w + x];
+            const int r = (c >> 16) & 255, gr = (c >> 8) & 255, b = c & 255, v = max(r, max(gr, b));
+            if (v < 48) continue;
+            ++lit;
+            total += v; sx += (x + .5) * v; sy += (y + .5) * v;
+            rgb[0] += r; rgb[1] += gr; rgb[2] += b;
+        }
+    if (!lit) return g;
+    const SowFrameHeader* hd = (const SowFrameHeader*)f;
+    g.x = (float)(sx / total) - hd->hotX;
+    g.y = (float)(sy / total) - hd->hotY;
+    g.radius = sqrtf(lit / 3.14159265f);
+    const double k = 1.0 / (255.0 * lit);
+    g.color = { (float)(rgb[0] * k), (float)(rgb[1] * k), (float)(rgb[2] * k), 1.f };
+    return g;
 }
 
 static Texture* CachedFrame(std::unordered_map<SowFrame, Texture*>& cache, SowFrame f, int mode)
@@ -1082,7 +1333,10 @@ void ForgetSprites()
     DeleteAll(s_sprites);
     DeleteAll(s_masks);
     DeleteAll(s_shapes);
+    DeleteAll(s_smokes);
+    DeleteAll(s_contacts);
     s_maskRects.clear();
+    s_frameGlows.clear();
 }
 
 // Copy runs of a pixel-less frame as rectangles; equal runs of following rows are merged
@@ -1248,15 +1502,30 @@ void GlowText(const char* text, const RECT& r, int fontH, COLORREF color, COLORR
 
 bool HasDraws() { return !s_batches.empty(); }
 
-// Six vertices already pushed at the end of s_verts join the queue
-static void Queue(Texture* t, Blend blend, const Stencil& st)
+// Six vertices (or one instance) already pushed at the end of s_verts / s_instances join the queue
+static void Queue(Texture* t, Blend blend, const Stencil& st, bool instanced = false, Layer layer = LAYER_SCENE)
 {
-    const UINT first = (UINT)s_verts.size() - 6;
-    if (!s_batches.empty() && s_batches.size() != s_overlayFrom &&
-        s_batches.back().tex == t && s_batches.back().blend == blend && s_batches.back().st == st)
-        s_batches.back().count += 6;
-    else
-        s_batches.push_back({ t, blend, st, first, 6 });
+    const UINT n = instanced ? 1 : 6;
+    int frame = -1;
+    if (s_shader) {                                  // its inputs now; equal ones are shared
+        ShaderFrame f = s_frame;
+        f.zoom = s_scale;
+        memcpy(f.params, s_shader->params, sizeof f.params);
+        if (s_frames.empty() || memcmp(&s_frames.back(), &f, sizeof f)) s_frames.push_back(f);
+        frame = (int)s_frames.size() - 1;
+    }
+    const bool glow = s_glowOn && blend == BLEND_ADD && !s_shader;
+    const size_t at = s_batches.size();
+    if (at && at != s_overlayFrom && at != s_lightAt && at != s_worldEnd) {
+        Batch& b = s_batches.back();
+        if (b.tex == t && b.blend == blend && b.st == st && b.shader == s_shader && b.frame == frame && b.instanced == instanced &&
+            b.glow == glow && b.layer == layer) {
+            b.count += n;
+            return;
+        }
+    }
+    const UINT first = (UINT)(instanced ? s_instances.size() : s_verts.size()) - n;
+    s_batches.push_back({ t, blend, st, first, n, s_shader, frame, instanced, glow, layer });
 }
 
 static void PushQuad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, Color c)
@@ -1274,6 +1543,22 @@ void Draw(Texture* t, const RECT& d, const RECT* src, Color c, Blend blend)
     PushQuad((float)d.left, (float)d.top, (float)d.right, (float)d.bottom,
              (float)s.left / t->w, (float)s.top / t->h, (float)s.right / t->w, (float)s.bottom / t->h, c);
     Queue(t, blend, s_test);
+}
+
+void DrawQuad(float x0, float y0, float x1, float y1, Color c)
+{
+    if (!IsValid(s_white)) return;
+    PushQuad(x0, y0, x1, y1, 0, 0, 1, 1, c);
+    Queue(s_white, BLEND_ALPHA, s_test);
+}
+
+void DrawInstance(Texture* t, const RECT& d, const RECT& s, Color c, float topShift, float random)
+{
+    if (!IsValid(t)) return;
+    const float k = s_scale, w = (float)t->w, h = (float)t->h;
+    s_instances.push_back({ { d.left * k, d.top * k, d.right * k, d.bottom * k },
+                            { s.left / w, s.top / h, s.right / w, s.bottom / h }, c, { topShift * k, random, 0, 0 } });
+    Queue(t, BLEND_ALPHA, s_test, true);
 }
 
 void Line(int x0, int y0, int x1, int y1, Color c, float width, Blend b)
@@ -1309,6 +1594,37 @@ void StampMask(SowFrame f, int left, int top, int bits, bool set)
 
 void Fill(const RECT& dst, Color c, Blend b) { Draw(s_white, dst, nullptr, c, b); }
 
+void SetGlow(bool on) { s_glowOn = on; }
+const std::vector<Glow>& Glows() { return s_glows; }
+void SetBloom(float strength) { s_bloom = max(0.f, strength); }
+void LightPoint() { s_lightAt = (UINT)s_batches.size(); }
+void EndWorld() { s_worldEnd = (UINT)s_batches.size(); }
+
+// Built-in effect shaders, one quad each into the light or warp map
+enum { FX_LIGHT, FX_SHOCK, FX_HAZE, FX_COUNT };
+static void DrawFx(int fx, float x, float y, float rx, float ry, Color c)
+{
+    static Shader* s_fx[FX_COUNT];
+    if (!IsValid(s_white) || rx <= 0.f || ry <= 0.f) return;
+    if (!s_fx[FX_LIGHT]) {
+        s_fx[FX_LIGHT] = CreateShader(nullptr, 0, kLightFrag, sizeof kLightFrag);
+        s_fx[FX_SHOCK] = CreateShader(nullptr, 0, kShockFrag, sizeof kShockFrag);
+        s_fx[FX_HAZE]  = CreateShader(nullptr, 0, kHazeFrag, sizeof kHazeFrag);
+    }
+    Shader* const before = s_shader;
+    s_shader = s_fx[fx];
+    PushQuad(x - rx, y - ry, x + rx, y + ry, 0, 0, 1, 1, c);
+    Queue(s_white, BLEND_ADD, Stencil{ STENCIL_OFF, 0, 0, 0 }, false, fx == FX_LIGHT ? LAYER_LIGHT : LAYER_WARP);
+    s_shader = before;
+}
+
+void DrawLight(float x, float y, float rx, float ry, Color c) { DrawFx(FX_LIGHT, x, y, rx, ry, Color{ c.r, c.g, c.b, 1.f }); }
+void DrawShock(float x, float y, float rx, float ry, float push)
+{
+    DrawFx(FX_SHOCK, x, y, rx, ry, Color{ push * s_scale, rx > 0.f ? ry / rx : 1.f, 0.f, 1.f });
+}
+void DrawHaze(float x, float y, float rx, float ry, float wobble) { DrawFx(FX_HAZE, x, y, rx, ry, Color{ wobble * s_scale, 0.f, 0.f, 1.f }); }
+
 static void DrawFrame(Texture* t, SowFrame f, int left, int top, Color tint, Blend b)
 {
     if (t) Draw(t, RECT{ left, top, left + t->w, top + t->h }, nullptr, tint, b);
@@ -1319,6 +1635,38 @@ void DrawSprite(SowFrame f, int x, int y, Color tint, Blend b)
     if (!f) return;
     const SowFrameHeader* hd = (const SowFrameHeader*)f;
     DrawFrame(SpriteTexture(f), f, x - hd->hotX, y - hd->hotY, tint, b);
+    if (!s_glowOn || b != BLEND_ADD) return;
+    const Glow& g = FrameGlow(f);
+    if (g.radius > 0.f)
+        s_glows.push_back({ x + g.x, y + g.y, g.radius, { g.color.r * tint.r, g.color.g * tint.g, g.color.b * tint.b, 1.f } });
+}
+
+static void DrawScaled(Texture* t, SowFrame f, float x, float y, float scale, Color tint, Blend b)
+{
+    if (!IsValid(t)) return;
+    const SowFrameHeader* hd = (const SowFrameHeader*)f;
+    const float x0 = x - hd->hotX * scale, y0 = y - hd->hotY * scale;
+    PushQuad(x0, y0, x0 + t->w * scale, y0 + t->h * scale, 0, 0, 1, 1, tint);
+    Queue(t, b, s_test);
+}
+
+void DrawSpriteScaled(SowFrame f, float x, float y, float scale, Color tint, Blend b)
+{
+    DrawScaled(SpriteTexture(f), f, x, y, scale, tint, b);
+}
+
+void DrawSmoke(SowFrame f, float x, float y, float scale, Color c)
+{
+    DrawScaled(CachedFrame(s_smokes, f, FRAME_SMOKE), f, x, y, scale, c, BLEND_ALPHA);
+}
+
+void DrawContactShadow(SowFrame f, int x, int y, float alpha)
+{
+    Texture* t = CachedFrame(s_contacts, f, FRAME_CONTACT);
+    if (!IsValid(t)) return;
+    const SowFrameHeader* hd = (const SowFrameHeader*)f;
+    const int left = x - hd->hotX - CONTACT_PAD, top = y - hd->hotY - CONTACT_PAD;
+    Draw(t, RECT{ left, top, left + t->w, top + t->h }, nullptr, Color{ 1, 1, 1, alpha });
 }
 
 void DrawMask(SowFrame f, int left, int top, Color c, Blend b)
@@ -1465,12 +1813,28 @@ static bool CreateStencil(int w, int h)
     return true;
 }
 
+// The scene pass also gets the stencil
+static VkFramebuffer CreateFramebuffer(VkRenderPass pass, const Texture* t)
+{
+    const VkImageView views[2] = { t->view, s_stencil.view };
+    VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    fi.renderPass = pass;
+    fi.attachmentCount = pass == s_scenePass ? 2 : 1;
+    fi.pAttachments = views;
+    fi.width = (uint32_t)t->w;
+    fi.height = (uint32_t)t->h;
+    fi.layers = 1;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    return Ok(vkCreateFramebuffer(s_dev, &fi, NULL, &fb)) ? fb : VK_NULL_HANDLE;
+}
+
 static bool EnsureScene(int w, int h)
 {
     if (IsValid(s_scene) && s_sceneFb && s_scene->w == w && s_scene->h == h) return true;
     vkDestroyFramebuffer(s_dev, s_sceneFb, NULL);    // previous frame is done
     s_sceneFb = VK_NULL_HANDLE;
     FreeTexture(s_scene);
+    DestroyTargets();                                // the world's one shares the stencil
     DestroyStencil();
     s_scene = NewImage(w, h, kSceneFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!s_scene) return false;
@@ -1479,20 +1843,56 @@ static bool EnsureScene(int w, int h)
         FreeTexture(s_scene);
         return false;
     }
-    const VkImageView views[2] = { s_scene->view, s_stencil.view };
-    VkFramebufferCreateInfo fi = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
-    fi.renderPass = s_scenePass;
-    fi.attachmentCount = 2;
-    fi.pAttachments = views;
-    fi.width = (uint32_t)w;
-    fi.height = (uint32_t)h;
-    fi.layers = 1;
-    if (!Ok(vkCreateFramebuffer(s_dev, &fi, NULL, &s_sceneFb))) {
-        s_sceneFb = VK_NULL_HANDLE;
+    if (!(s_sceneFb = CreateFramebuffer(s_scenePass, s_scene))) {
         FreeTexture(s_scene);
         return false;
     }
     return true;
+}
+
+// w x h pixels in a format, with its framebuffer
+static bool EnsureTarget(Target& t, int w, int h, VkFormat fmt, VkRenderPass pass)
+{
+    if (IsValid(t.tex) && t.fb) return true;
+    FreeTexture(t.tex);
+    t.tex = NewImage(max(1, w), max(1, h), fmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    return t.tex && (t.fb = CreateFramebuffer(pass, t.tex));
+}
+
+// Everything the battlefield effects need at this scene size
+static bool EnsureFx(int w, int h)
+{
+    if (s_fxFailed) return false;
+    if (!s_floatPass) {
+        const VkDescriptorSetLayout sets[3] = { s_setLayout, s_setLayout, s_setLayout };
+        const VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push) };
+        VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        pli.setLayoutCount = 3;
+        pli.pSetLayouts = sets;
+        pli.pushConstantRangeCount = 1;
+        pli.pPushConstantRanges = &pcr;
+        const bool ok = (s_floatPass = CreatePass(kFloatFormat, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true)) &&
+            Ok(vkCreatePipelineLayout(s_dev, &pli, NULL, &s_postLayout)) &&
+            (s_lightMapFs = CreateModule(kLightMapFrag, sizeof kLightMapFrag)) &&
+            (s_blurFs = CreateModule(kBlurFrag, sizeof kBlurFrag)) && (s_postFs = CreateModule(kPostFrag, sizeof kPostFrag)) &&
+            CreatePipelines(s_floatPass, s_floatPipes) &&
+            (s_lightMul = CreatePipeline(s_scenePass, STENCIL_OFF, BLEND_MULADD, s_vs, s_lightMapFs, false)) &&
+            (s_lightAdd = CreatePipeline(s_scenePass, STENCIL_OFF, BLEND_ADD, s_vs, s_lightMapFs, false)) &&
+            (s_blurPipe = CreatePipeline(s_floatPass, -1, BLEND_OPAQUE, s_vs, s_blurFs, false)) &&
+            (s_postPipe = CreatePipeline(s_scenePass, STENCIL_OFF, BLEND_OPAQUE, s_vs, s_postFs, false, s_postLayout));
+        if (!ok) {
+            SowLog("Battlefield effects unavailable on this GPU");
+            s_fxFailed = true;
+            return false;
+        }
+    }
+    const int hw = (w + 1) / 2, hh = (h + 1) / 2, qw = (w + 3) / 4, qh = (h + 3) / 4;
+    if (EnsureTarget(s_world, w, h, kSceneFormat, s_scenePass) && EnsureTarget(s_lightMap, hw, hh, kFloatFormat, s_floatPass) &&
+        EnsureTarget(s_warpMap, hw, hh, kFloatFormat, s_floatPass) && EnsureTarget(s_glowMap, hw, hh, kFloatFormat, s_floatPass) &&
+        EnsureTarget(s_blur[0], qw, qh, kFloatFormat, s_floatPass) && EnsureTarget(s_blur[1], qw, qh, kFloatFormat, s_floatPass))
+        return true;
+    s_fxFailed = true;
+    return false;
 }
 
 // Queued texture pixels and drawn surfaces, through one staging buffer
@@ -1587,15 +1987,30 @@ static void SetViewport(float x, float y, float w, float h, VkExtent2D fb)
     vkCmdSetScissor(s_cmd, 0, 1, &sc);
 }
 
-// scene: the stencil kinds' pipelines and masks, else the swapchain's (no stencil)
-static void DrawBatches(size_t from, size_t to, bool scene)
+// SCENE: the stencil kinds' pipelines and masks. GLOW, LIGHT, WARP: one of the float maps
+enum DrawTo { TO_SCENE, TO_SWAP, TO_GLOW, TO_LIGHT, TO_WARP };
+static void DrawBatches(size_t from, size_t to, DrawTo target)
 {
+    const bool scene = target == TO_SCENE, map = target >= TO_GLOW;
+    const Layer layer = target == TO_LIGHT ? LAYER_LIGHT : target == TO_WARP ? LAYER_WARP : LAYER_SCENE;
     VkPipeline bound = VK_NULL_HANDLE;
-    int cmp = -1, write = -1, ref = -1;
+    int cmp = -1, write = -1, ref = -1, frame = -1;
     for (size_t i = from; i < to; ++i) {
         const Batch& b = s_batches[i];
-        if (!b.tex->ready) continue;
-        const VkPipeline p = scene ? s_scenePipes[b.st.kind][b.blend] : s_swapPipes[b.blend];
+        if (!b.tex->ready || b.layer != layer || (target == TO_GLOW && !b.glow)) continue;
+        if (!scene && b.instanced) continue;         // not supported there
+        VkPipeline p = scene ? s_scenePipes[b.st.kind][b.blend] : map ? s_floatPipes[b.blend] : s_swapPipes[b.blend];
+        if (map && b.shader && !(p = ShaderPipe(*b.shader, false, FLOAT_PASS, b.blend))) continue;
+        if (scene && b.shader) {
+            if (VkPipeline q = ShaderPipe(*b.shader, b.instanced, b.st.kind, b.blend)) p = q;
+            else if (!b.instanced) continue;         // broken shader: an effect is left out, sprites stay
+            else p = ShaderPipe(s_builtIn, true, b.st.kind, b.blend);
+        } else if (b.instanced)
+            p = ShaderPipe(s_builtIn, true, b.st.kind, b.blend);
+        if (!p) continue;
+        if (b.frame >= 0 && b.frame != frame)
+            vkCmdPushConstants(s_cmd, s_pipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               offsetof(Push, frame), sizeof(ShaderFrame), &s_frames[frame = b.frame]);
         if (p != bound) {
             vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
             bound = p;
@@ -1607,8 +2022,27 @@ static void DrawBatches(size_t from, size_t to, bool scene)
             if (b.st.ref != ref)     vkCmdSetStencilReference(s_cmd, face, ref = b.st.ref);
         }
         vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &b.tex->set, 0, NULL);
-        vkCmdDraw(s_cmd, b.count, 1, b.first, 0);
+        if (b.instanced) vkCmdDraw(s_cmd, 4 * 6, b.count, 0, b.first);   // 4 stacked quads, see sprite_inst.vert
+        else             vkCmdDraw(s_cmd, b.count, 1, b.first, 0);
     }
+}
+
+// Whole-target quad with up to three textures
+static void DrawPost(VkPipeline p, UINT firstVertex, const Texture* a, const Texture* b = nullptr, const Texture* c = nullptr)
+{
+    const VkDescriptorSet sets[3] = { a->set, b ? b->set : VK_NULL_HANDLE, c ? c->set : VK_NULL_HANDLE };
+    vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, b ? s_postLayout : s_pipeLayout, 0, b ? 3 : 1, sets, 0, NULL);
+    vkCmdDraw(s_cmd, 6, 1, firstVertex, 0);
+}
+
+// Starts drawing into a target, viewport = all of it
+static void BeginTarget(const Target& t, VkRenderPass pass)
+{
+    const VkExtent2D ext = { (uint32_t)t.tex->w, (uint32_t)t.tex->h };
+    BeginPass(pass, t.fb, ext);
+    SetViewport(0, 0, (float)ext.width, (float)ext.height, ext);
+    t.tex->ready = true;
 }
 
 // Device lost: everything is recreated on the next Present
@@ -1622,7 +2056,21 @@ static bool Lost()
 bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval)
 {
     s_lastVsynced = false;
-    struct Clear { ~Clear() { s_verts.clear(); s_batches.clear(); s_overlayFrom = UINT_MAX; s_scale = 1.f; MaskTest(0, 0); } } clearQueue;
+    struct Clear
+    {
+        ~Clear()
+        {
+            s_verts.clear();
+            s_instances.clear();
+            s_frames.clear();
+            s_batches.clear();
+            s_overlayFrom = UINT_MAX;
+            ResetFrameFx();
+            s_scale = 1.f;
+            s_shader = nullptr;
+            MaskTest(0, 0);
+        }
+    } clearQueue;
     if (!s_dev && (!s_window || !Init(s_window))) return false;
     const int cw = client.right - client.left, ch = client.bottom - client.top;
     if (cw <= 0 || ch <= 0) return true;             // minimised
@@ -1652,26 +2100,88 @@ bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval
     // the scene quad after the queue
     const UINT blit = (UINT)s_verts.size();
     const float fw = (float)w, fh = (float)h;
-    s_verts.insert(s_verts.end(), {
-        { 0, 0, 0, 0, White }, { fw, 0, 1, 0, White }, { 0, fh, 0, 1, White },
-        { 0, fh, 0, 1, White }, { fw, 0, 1, 0, White }, { fw, fh, 1, 1, White } });
+    auto fullQuad = [&](Color c) {                   // c = input of the post shaders
+        s_verts.insert(s_verts.end(), {
+            { 0, 0, 0, 0, c }, { fw, 0, 1, 0, c }, { 0, fh, 0, 1, c },
+            { 0, fh, 0, 1, c }, { fw, 0, 1, 0, c }, { fw, fh, 1, 1, c } });
+        return (UINT)s_verts.size() - 6;
+    };
+    fullQuad(White);
+
+    // battlefield effects used this frame
+    const size_t sceneEnd = min((size_t)s_overlayFrom, s_batches.size());
+    const size_t worldEnd = min((size_t)s_worldEnd, sceneEnd), lightAt = min((size_t)s_lightAt, worldEnd);
+    bool light = false, warp = false, glow = false;
+    if (s_worldEnd != UINT_MAX)
+        for (size_t i = 0; i < worldEnd; ++i) {
+            const Batch& b = s_batches[i];
+            light |= b.layer == LAYER_LIGHT;
+            warp  |= b.layer == LAYER_WARP;
+            glow  |= b.glow && s_bloom > 0.f;
+        }
+    UINT lightAdd = 0, blurX = 0, blurY = 0, wideX = 0, wideY = 0, post = 0;
+    if (light) lightAdd = fullQuad(Gray(0.07f));
+    if (glow) {
+        blurX = fullQuad(Color{ 1, 0, 0, 1 });       // tight, then a wider one
+        blurY = fullQuad(Color{ 0, 1, 0, 1 });
+        wideX = fullQuad(Color{ 2, 0, 0, 1 });
+        wideY = fullQuad(Color{ 0, 2, 0, 1 });
+    }
+    if (glow || warp) post = fullQuad(Color{ glow ? s_bloom : 0.f, warp ? 1.f : 0.f, 0, 1 });
 
     if (w > 0 && h > 0 && EnsureScene(w, h) &&
-        EnsureBuffer(s_vb, s_verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+        EnsureBuffer(s_vb, s_verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) &&
+        EnsureBuffer(s_ib, s_instances.size() * sizeof(Instance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
         memcpy(s_vb.map, s_verts.data(), s_verts.size() * sizeof(Vertex));
-        const float xf[4] = { 2.f / w, 2.f / h, -1.f, -1.f };   // game pixels to clip space
-        const VkDeviceSize zero = 0;
-        vkCmdBindVertexBuffers(s_cmd, 0, 1, &s_vb.buf, &zero);
-        vkCmdPushConstants(s_cmd, s_pipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof xf, xf);
+        if (!s_instances.empty()) memcpy(s_ib.map, s_instances.data(), s_instances.size() * sizeof(Instance));
+        const Push push = { { 2.f / w, 2.f / h, -1.f, -1.f }, ShaderFrame() };   // game pixels to clip space
+        const VkBuffer vbs[2] = { s_vb.buf, s_ib.buf };
+        const VkDeviceSize zero[2] = {};
+        vkCmdBindVertexBuffers(s_cmd, 0, 2, vbs, zero);
+        vkCmdPushConstants(s_cmd, s_pipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
 
         // 1. the queue at game resolution
-        const size_t sceneEnd = min((size_t)s_overlayFrom, s_batches.size());
-        const VkExtent2D sceneExt = { (uint32_t)w, (uint32_t)h };
-        BeginPass(s_scenePass, s_sceneFb, sceneExt);
-        SetViewport(0, 0, fw, fh, sceneExt);
-        DrawBatches(0, sceneEnd, true);
+        const Target sceneTarget = { s_scene, s_sceneFb };
+        if ((light || warp || glow) && !EnsureFx(w, h)) light = warp = glow = false;
+        if (light) {
+            BeginTarget(s_lightMap, s_floatPass);
+            DrawBatches(0, worldEnd, TO_LIGHT);
+            vkCmdEndRenderPass(s_cmd);
+        }
+        if (warp) {
+            BeginTarget(s_warpMap, s_floatPass);
+            DrawBatches(0, worldEnd, TO_WARP);
+            vkCmdEndRenderPass(s_cmd);
+        }
+        if (glow) {
+            BeginTarget(s_glowMap, s_floatPass);
+            DrawBatches(0, worldEnd, TO_GLOW);
+            vkCmdEndRenderPass(s_cmd);
+            const Texture* from = s_glowMap.tex;
+            int to = 0;
+            for (UINT quad : { blurX, blurY, wideX, wideY }) {
+                BeginTarget(s_blur[to], s_floatPass);
+                DrawPost(s_blurPipe, quad, from);
+                vkCmdEndRenderPass(s_cmd);
+                from = s_blur[to].tex;
+                to ^= 1;
+            }
+        }
+        BeginTarget(glow || warp ? s_world : sceneTarget, s_scenePass);
+        if (light) {
+            DrawBatches(0, lightAt, TO_SCENE);
+            DrawPost(s_lightMul, blit, s_lightMap.tex);
+            DrawPost(s_lightAdd, lightAdd, s_lightMap.tex);
+            DrawBatches(lightAt, worldEnd, TO_SCENE);
+        } else
+            DrawBatches(0, worldEnd, TO_SCENE);
+        if (glow || warp) {
+            vkCmdEndRenderPass(s_cmd);
+            BeginTarget(sceneTarget, s_scenePass);
+            DrawPost(s_postPipe, post, s_world.tex, glow ? s_blur[1].tex : s_white, warp ? s_warpMap.tex : s_white);
+        }
+        DrawBatches(worldEnd, sceneEnd, TO_SCENE);
         vkCmdEndRenderPass(s_cmd);
-        s_scene->ready = true;
 
         // 2. scaled into the window, then the overlay
         BeginPass(s_swapPass, s_swapFbs[image], s_swapExtent);
@@ -1679,7 +2189,7 @@ bool Present(const RECT& client, const RECT& dst, int w, int h, int syncInterval
         vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_swapPipes[BLEND_OPAQUE]);
         vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pipeLayout, 0, 1, &s_scene->set, 0, NULL);
         vkCmdDraw(s_cmd, 6, 1, blit, 0);
-        DrawBatches(sceneEnd, s_batches.size(), false);
+        DrawBatches(sceneEnd, s_batches.size(), TO_SWAP);
         vkCmdEndRenderPass(s_cmd);
     } else {
         BeginPass(s_swapPass, s_swapFbs[image], s_swapExtent);   // black

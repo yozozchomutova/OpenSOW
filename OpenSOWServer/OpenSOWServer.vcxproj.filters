@@ -4,9 +4,6 @@
     <Filter Include="ENet">
       <UniqueIdentifier>{e6feaf7a-cba9-4bfd-a420-3baf143db9de}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Vulkan">
-      <UniqueIdentifier>{3b8e1f5c-7a2d-4c9e-9f41-6d0a2e7b51c3}</UniqueIdentifier>
-    </Filter>
     <Filter Include="ThirdParty">
       <UniqueIdentifier>{a110399f-19c2-4363-ade4-22d8a9043f16}</UniqueIdentifier>
     </Filter>
@@ -27,6 +24,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="ServerSdl.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ServerStubs.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="OpenSOWServer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -54,12 +57,6 @@
     <ClCompile Include="..\ENet\win32.c">
       <Filter>ENet</Filter>
     </ClCompile>
-    <ClCompile Include="..\Vulkan\volk\volk.c">
-      <Filter>Vulkan</Filter>
-    </ClCompile>
-    <ClInclude Include="..\Vulkan\volk\volk.h">
-      <Filter>Vulkan</Filter>
-    </ClInclude>
     <ClInclude Include="..\ENet\include\enet\callbacks.h">
       <Filter>ENet</Filter>
     </ClInclude>
@@ -87,10 +84,10 @@
     <ClCompile Include="..\Game\Net.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\NetworkLobby.cpp">
+    <ClCompile Include="..\Game\NetGame.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\NetGame.cpp">
+    <ClCompile Include="..\Game\NetSync.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\ServerGame.cpp">
@@ -100,6 +97,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\NetGame.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\NetSync.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\ServerGame.h">
@@ -134,19 +134,10 @@
     <ClCompile Include="..\Game\Datasets.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\GameFrame.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Renderer.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\InGameMenu.cpp">
+    <ClCompile Include="..\Game\ModLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\InGameUI.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Intro.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\BinJson.cpp">
@@ -158,12 +149,6 @@
     <ClCompile Include="..\Game\JpegLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\KeyBindings.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\LauncherDlg.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Game\LevelMap.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -173,19 +158,16 @@
     <ClCompile Include="..\Game\LoadMission.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\MainMenu.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Game\LevelEditor.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\LevelEditorIO.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\LevelEditorWindows.cpp">
+    <ClCompile Include="..\Game\MapMask.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\UiWindow.cpp">
+    <ClCompile Include="..\Game\MapObjects.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\MissionLogic.cpp">
@@ -194,16 +176,10 @@
     <ClCompile Include="..\Game\OpenData.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\Options.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Game\PlayerInput.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\Projectile.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Input.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\Ini.cpp">
@@ -221,19 +197,10 @@
     <ClCompile Include="..\Game\Script.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\SgvPlayer.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Sound.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Game\OpenSOWApp.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\SowGlobals.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\SpriteFont.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\SpritePack.cpp">
@@ -242,28 +209,13 @@
     <ClCompile Include="..\Game\Sprites.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="..\Game\States.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Statistics.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Game\Surface.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\UiButton.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\Unit.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\Game\UnitMuzzleData.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\WinLose.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="..\Game\Font.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\ThirdParty\ThirdParty.c">
@@ -290,6 +242,12 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\Datasets.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\Mod.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\ModLoader.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\GameFrame.h">
@@ -341,6 +299,12 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\LevelEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\MapMask.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Game\MapObjects.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="..\Game\UiWindow.h">

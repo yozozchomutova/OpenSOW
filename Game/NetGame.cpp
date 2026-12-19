@@ -1,7 +1,9 @@
 // NetGame.cpp - see NetGame.h
 #include "NetGame.h"
+#include "NetSync.h"
 #include "Net.h"
 #include "SowGlobals.h"
+#include "GameFrame.h"
 #include "Building.h"
 #include "PlayerInput.h"
 #include "InGameUI.h"
@@ -24,12 +26,18 @@ using NetProto::Order;
 // Order types above the unit commands (CMobileUnit::CMD_*): player actions
 enum { ORD_SENTRY = 100,        // unit = sentry type, x / y = cell
        ORD_AIRSTRIKE,           // unit = air strike type, x / y = pixels
-       ORD_RALLY };             // target = the factory, x / y = pixels
+       ORD_RALLY,               // target = the factory, x / y = pixels
+       ORD_PAUSE,               // unit = 1 pause, 0 resume
+       ORD_UPGRADE,             // target = the building, x = production line
+       ORD_STEPBACK };          // unit = unit id
 
 static const int kCursorTicks = 4;                  // cursor send interval (15 Hz)
 static std::vector<Order> s_pending;                // local orders of this frame
 static int s_cursorTimer;
 static int s_lastCursorX = -1, s_lastCursorY = -1;
+static bool s_synced;                               // the first snapshot was loaded
+static int  s_resyncTimer;                          // ticks until a snapshot may be asked for again
+static const int kResyncWait = 5 * 60;
 
 struct ShownCursor { uint32_t memberId; int x, y; };
 static std::vector<ShownCursor> s_shown;            // smoothed positions
@@ -45,12 +53,16 @@ void NetGame_Begin()
     s_pending.clear();
     s_shown.clear();
     s_lastCursorX = s_lastCursorY = -1;
+    g_remoteSim = false;                            // on once the level is loaded (NetGame_Update)
+    s_synced = false;
+    s_resyncTimer = 0;
 }
 
 void NetGame_End()
 {
     if (Net::GetState() != Net::OFFLINE) Net::Disconnect();
     g_curProfile = 0;
+    g_remoteSim = false;
     s_pending.clear();
     s_shown.clear();
 }
@@ -60,7 +72,7 @@ static bool s_serverAi[MAX_PLAYERS];
 bool NetGame_AiControls(int player)
 {
     if (g_dedicated) return (unsigned)player < MAX_PLAYERS && s_serverAi[player];
-    return !Net::TeamHasHuman(player);
+    return !NetGame_Active();                       // clients get the computer player's moves from the server
 }
 
 void NetGame_SetServerAi(int player, bool on)
@@ -82,6 +94,14 @@ void SubmitOrder(CMobileUnit* u, const CMobileUnit::Command& c, bool queue)
     o.tPlayer = (uint8_t)c.target.player;
     o.tSlot = (uint16_t)c.target.slot;
     s_pending.push_back(o);
+}
+
+Order NetGame_PauseOrder(bool on)
+{
+    Order o;
+    o.unit = on ? 1 : 0;
+    o.type = ORD_PAUSE;
+    return o;
 }
 
 static void QueueAction(int type, uint32_t arg, int x, int y)
@@ -109,14 +129,14 @@ bool SubmitAirStrike(int player, int type, int x, int y)
     return true;
 }
 
-bool SubmitRally(int player, CBuilding* b, int x, int y)
+// Queues an action on an own building; false if it is gone
+static bool QueueBuildingAction(int type, int player, CBuilding* b, int x, int y)
 {
-    if (!NetGame_Active()) return SetRallyPoint(player, b, x, y);
     for (int p = 0; p < MAX_PLAYERS && b; ++p)          // the pointer may be gone: find it first
         for (int i = 0; i < g_buildingCount[p]; ++i)
             if (g_buildings[p][i] == b) {
                 if (b->m_destroyed || b->m_player != player) return false;
-                QueueAction(ORD_RALLY, 0, x, y);
+                QueueAction(type, 0, x, y);
                 Order& o = s_pending.back();
                 o.tKind = 2;
                 o.tPlayer = (uint8_t)p;
@@ -126,19 +146,54 @@ bool SubmitRally(int player, CBuilding* b, int x, int y)
     return false;
 }
 
+bool SubmitRally(int player, CBuilding* b, int x, int y)
+{
+    if (!NetGame_Active()) return SetRallyPoint(player, b, x, y);
+    return QueueBuildingAction(ORD_RALLY, player, b, x, y);
+}
+
+bool SubmitUpgrade(int player, CBuilding* b, int slot)
+{
+    if (!NetGame_Active()) return b->UpgradeProduction(slot);
+    if ((unsigned)slot >= 5 || g_research[player] < b->m_productionResearch[slot] ||
+        b->m_productionUpgrades[slot] >= b->m_productionParam[slot]) return false;
+    return QueueBuildingAction(ORD_UPGRADE, player, b, slot, 0);
+}
+
+void SubmitStepBack(CMobileUnit* u)
+{
+    if (!NetGame_Active()) { u->StepBack(); return; }
+    QueueAction(ORD_STEPBACK, (uint32_t)u->m_id, 0, 0);
+}
+
+void SubmitPause(bool on)
+{
+    if (!NetGame_Active()) { g_paused = on; return; }
+    s_pending.push_back(NetGame_PauseOrder(on));
+}
+
 // Runs one order; skipped if it isn't allowed (any more)
 void NetGame_Execute(int player, const Order& o)
 {
     switch (o.type) {
     case ORD_SENTRY:    PlaceSentry(player, (int)o.unit, o.x, o.y); return;
     case ORD_AIRSTRIKE: OrderAirStrike(player, (int)o.unit, o.x, o.y); return;
+    case ORD_PAUSE:     g_paused = o.unit != 0; return;
     case ORD_RALLY:
         if (o.tPlayer < MAX_PLAYERS && o.tSlot < MAX_BUILDINGS)
             SetRallyPoint(player, g_buildings[o.tPlayer][o.tSlot], o.x, o.y);
         return;
+    case ORD_UPGRADE:
+        if (o.tPlayer < MAX_PLAYERS && o.tSlot < MAX_BUILDINGS)
+            if (CBuilding* b = g_buildings[o.tPlayer][o.tSlot])
+                if (b->m_player == player) b->UpgradeProduction(o.x);
+        return;
     }
+    if (o.unit > (uint32_t)(MAX_PLAYERS * MAX_UNITS)) return;
     CMobileUnit* u = UnitById((int)o.unit);
     if (!u || u->m_dead || u->m_player != player) return;
+    NetSync_NoteOrder(u->m_id);
+    if (o.type == ORD_STEPBACK) { u->StepBack(); return; }
     CMobileUnit::Command c = {};
     c.type = o.type;
     c.x = o.x;
@@ -198,9 +253,14 @@ bool NetGame_LoadSnapshot(const std::vector<uint8_t>& packed)
     const int scrollX = g_scrollX, scrollY = g_scrollY;
     std::vector<int> selUnits;
     std::vector<std::pair<int, int>> selBuildings;
+    struct Drawn { int id, type, x, y; };
+    std::vector<Drawn> drawn;
     for (int p = 0; p < MAX_PLAYERS; ++p) {
         for (int i = 0; i < g_unitCount[p]; ++i)
-            if (g_units[p][i] && g_units[p][i]->m_selected[me]) selUnits.push_back(g_units[p][i]->m_id);
+            if (const CMobileUnit* u = g_units[p][i]) {
+                if (u->m_selected[me]) selUnits.push_back(u->m_id);
+                drawn.push_back({ u->m_id, u->m_type, u->DrawX(), u->DrawY() });
+            }
         for (int i = 0; i < g_buildingCount[p]; ++i)
             if (g_buildings[p][i] && g_buildings[p][i]->m_selected[me]) selBuildings.push_back({ p, i });
     }
@@ -221,6 +281,9 @@ bool NetGame_LoadSnapshot(const std::vector<uint8_t>& packed)
     g_scrollY = scrollY;
     for (int id : selUnits)
         if (CMobileUnit* u = UnitById(id)) u->m_selected[me] = true;
+    for (const Drawn& d : drawn)                    // glide from where they were shown
+        if (CMobileUnit* u = UnitById(d.id))
+            if (u->m_type == d.type) u->SmoothFrom(d.x, d.y);
     for (const auto& s : selBuildings)
         if (s.second < g_buildingCount[s.first] && g_buildings[s.first][s.second])
             g_buildings[s.first][s.second]->m_selected[me] = true;
@@ -231,18 +294,34 @@ bool NetGame_LoadSnapshot(const std::vector<uint8_t>& packed)
 
 void NetGame_Update()
 {
-    if (!NetGame_Active()) return;
+    g_remoteSim = NetGame_Active();                 // connection lost: goes on alone
+    if (!g_remoteSim) return;
     if (!s_pending.empty()) {
         Net::SendOrders(s_pending);
         s_pending.clear();
     }
     std::vector<uint8_t> snap;
     uint32_t snapTick = 0;
-    if (Net::PopSnapshot(snap, snapTick) && !NetGame_LoadSnapshot(snap))
-        SowLog("Bad snapshot at server tick %u", snapTick);
+    bool ask = !s_synced;
+    if (Net::PopSnapshot(snap, snapTick)) {
+        ask = !NetGame_LoadSnapshot(snap);
+        s_synced = !ask;
+        NetSync_ClientReset();
+        SowLog("Snapshot of server tick %u: %s", snapTick, ask ? "bad" : "loaded");
+        s_resyncTimer = 0;
+    }
     Net::OrderBatch b;
-    while (Net::PopOrders(b))
+    while (Net::PopOrders(b)) {
         for (const Order& o : b.orders) NetGame_Execute(b.player, o);
+        if (s_synced && !b.update.empty() && !NetSync_ReadUpdate(b.update)) ask = true;
+    }
+    if (s_synced) NetSync_ClientStep();
+    s_resyncTimer -= g_ticks;
+    if (ask && s_resyncTimer <= 0) {                // level just loaded, or a real desync
+        SowLog(s_synced ? "Desync: asking for a snapshot" : "Asking for the game state");
+        Net::RequestSnapshot();
+        s_resyncTimer = kResyncWait;
+    }
     SendCursor();
 }
 

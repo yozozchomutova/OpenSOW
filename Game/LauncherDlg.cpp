@@ -12,12 +12,16 @@
 #include "LauncherBcg.inc"                            // kLauncherBcg: the background JPEG
 
 static const int   kWndW = 616, kWndH = 353;
-static const int   kGpuItemH = 18;
+static const int   kComboItemH = 18;
 static const char* kClick = "data/sounds/sfx/cinky2/tt-click.wav";
 static const char* kLabels[] = { "LAUNCH", "BUILD ASSETS", "MANAGE DS", "GITHUB", "EXIT" };
 static const char* kGithubUrl = "https://github.com/yozozchomutova/OpenSOW/tree/main";
-static const char* kGpuAuto = "Auto (high performance)";
-static const RECT  kGpuRect = { kWndW - 266, kWndH - 28, kWndW - 6, kWndH - 6 };
+enum { COMBO_MONITOR, COMBO_GPU, COMBO_COUNT };      // drop-downs, lists open upwards
+static const char* kComboLabel[COMBO_COUNT] = { "Monitor", "GPU" };
+static const char* kComboAuto[COMBO_COUNT]  = { "Primary", "Auto (high performance)" };
+static const RECT  kComboRect[COMBO_COUNT] = { { kWndW - 266, kWndH - 54, kWndW - 6, kWndH - 32 },
+                                               { kWndW - 266, kWndH - 28, kWndW - 6, kWndH - 6 } };
+static const int   kComboLabelW = 46;            // label left of the box
 enum { DS_BODY, DS_UP, DS_DOWN, DS_TOGGLE, DS_DONE };   // parts of the dataset manager
 static const int   kDsItemH = 46;
 static const RECT  kDsList[2] = { { 8, 34, 304, 316 }, { 312, 34, 608, 316 } };   // enabled, disabled
@@ -95,7 +99,7 @@ bool CLauncherDlg::Create()
     m_bold  = Font_Create(-13, true, "Segoe UI");
     m_hand  = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
     m_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
-    InitGpuList();
+    InitCombos();
 
     const int w = 420, h = 46, gap = 2, x = (kWndW - w) / 2;
     for (int i = 0, y = 88; i < BTN_COUNT; ++i, y += h + gap)
@@ -140,7 +144,7 @@ int CLauncherDlg::DoModal()
                     if (m_dsOpen) {
                         if (e.key.key == SDLK_ESCAPE) CloseDatasets();
                     } else if (e.key.key == SDLK_ESCAPE) {
-                        if (m_gpuOpen) m_gpuOpen = false;
+                        if (m_comboOpen >= 0) m_comboOpen = -1;
                         else if (!m_building) m_result = IDCANCEL;
                     } else if (e.key.key == SDLK_RETURN && !m_building && theApp.m_bAssetsReady) {
                         m_result = IDOK;
@@ -159,9 +163,13 @@ int CLauncherDlg::DoModal()
 SDL_HitTestResult SDLCALL CLauncherDlg::HitTestCb(SDL_Window*, const SDL_Point* pt, void* user)
 {
     const CLauncherDlg* self = (const CLauncherDlg*)user;
+    if (self->m_building) return SDL_HITTEST_DRAGGABLE;
     if (self->m_dsOpen) return pt->y < kDsList[0].top - 2 ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
-    const RECT gpu = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.right, kGpuRect.bottom };
-    if (self->m_gpuOpen || self->HitTest(pt->x, pt->y) >= 0 || InRect(gpu, pt->x, pt->y)) return SDL_HITTEST_NORMAL;
+    for (const RECT& c : kComboRect) {
+        const RECT r = { c.left - kComboLabelW, c.top, c.right, c.bottom };
+        if (InRect(r, pt->x, pt->y)) return SDL_HITTEST_NORMAL;
+    }
+    if (self->m_comboOpen >= 0 || self->HitTest(pt->x, pt->y) >= 0) return SDL_HITTEST_NORMAL;
     return SDL_HITTEST_DRAGGABLE;
 }
 
@@ -172,12 +180,20 @@ int CLauncherDlg::HitTest(int x, int y) const
     return -1;
 }
 
-int CLauncherDlg::GpuItemAt(int x, int y) const
+int CLauncherDlg::ComboAt(int x, int y) const
 {
-    if (!m_gpuOpen) return -1;
-    const int n = (int)m_gpus.size();
+    for (int c = 0; c < COMBO_COUNT; ++c)
+        if (InRect(kComboRect[c], x, y)) return c;
+    return -1;
+}
+
+int CLauncherDlg::ComboItemAt(int x, int y) const
+{
+    if (m_comboOpen < 0) return -1;
+    const RECT& box = kComboRect[m_comboOpen];
+    const int n = (int)m_combo[m_comboOpen].items.size();
     for (int i = 0; i < n; ++i) {
-        const RECT r = { kGpuRect.left, kGpuRect.top - (n - i) * kGpuItemH, kGpuRect.right, kGpuRect.top - (n - i - 1) * kGpuItemH };
+        const RECT r = { box.left, box.top - (n - i) * kComboItemH, box.right, box.top - (n - i - 1) * kComboItemH };
         if (InRect(r, x, y)) return i;
     }
     return -1;
@@ -226,6 +242,10 @@ void CLauncherDlg::DrawShadowText(const char* s, const RECT& r, SowFont* font, C
 
 void CLauncherDlg::Paint()
 {
+    if (m_texts.size() > 256) {                      // changing texts (build progress) pile up
+        for (auto& t : m_texts) SDL_DestroyTexture(t.second);
+        m_texts.clear();
+    }
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
     SDL_RenderClear(m_renderer);
@@ -238,46 +258,74 @@ void CLauncherDlg::Paint()
 
     // hovered: white and opaque, others: grey at 60%
     const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
-    for (int i = 0; i < BTN_COUNT; ++i) {
-        const char* label = i == BTN_BUILD && m_building ? "BUILDING..." : kLabels[i];
-        if (i == m_hover && !m_building)
-            DrawShadowText(label, m_btn[i], m_font, RGB(255, 255, 255), center, 3);
-        else
-            DrawShadowText(label, m_btn[i], m_font, m_building ? RGB(110, 110, 110) : RGB(200, 200, 200), center, 3, 153);
+    for (int i = 0; i < BTN_COUNT && !m_building; ++i) {   // the build progress takes their place
+        if (i == m_hover) DrawShadowText(kLabels[i], m_btn[i], m_font, RGB(255, 255, 255), center, 3);
+        else              DrawShadowText(kLabels[i], m_btn[i], m_font, RGB(200, 200, 200), center, 3, 153);
     }
 
     const RECT vr = { 6, kWndH - 20, kWndW / 2, kWndH - 4 };
     DrawShadowText("v" SOW_PROJECT_VERSION, vr, m_small, RGB(220, 220, 220), DT_LEFT | DT_BOTTOM | DT_SINGLELINE, 1);
-    const RECT gr = { kGpuRect.left - 40, kGpuRect.top, kGpuRect.left - 6, kGpuRect.bottom };
-    DrawShadowText("GPU", gr, m_small, RGB(220, 220, 220), DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 1);
+    for (int c = 0; c < COMBO_COUNT; ++c) if (c != m_comboOpen) PaintCombo(c);
+    if (m_comboOpen >= 0) PaintCombo(m_comboOpen);   // open list on top
+    if (m_building) PaintBuild();
+    SDL_RenderPresent(m_renderer);
+}
 
-    // GPU drop-down: box with the choice and an arrow, the list opens upwards
-    FillRect(m_renderer, kGpuRect, RGB(25, 25, 25), 230);
-    FrameRect(m_renderer, kGpuRect, RGB(120, 120, 120));
-    RECT tr = kGpuRect;
+void CLauncherDlg::PaintBuild()
+{
+    std::string item;
+    int percent;
+    {
+        std::lock_guard<std::mutex> lock(m_buildLock);
+        item = m_buildItem;
+        percent = m_buildPercent;
+    }
+    const COLORREF white = RGB(255, 255, 255);
+    const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+    FillRect(m_renderer, RECT{ 0, 0, kWndW, kWndH }, RGB(0, 0, 0), 128);
+
+    DrawText("BUILDING ASSETS", RECT{ 0, 110, kWndW, 160 }, m_font, white, center);
+    DrawText(StrFormat("%d%%", percent).c_str(), RECT{ 0, 160, kWndW, 210 }, m_font, white, center);
+    const RECT bar = { 108, 216, kWndW - 108, 230 };
+    FillRect(m_renderer, RECT{ bar.left, bar.top, bar.left + (bar.right - bar.left) * percent / 100, bar.bottom }, white);
+    FrameRect(m_renderer, bar, white);
+    const RECT ir = { 20, 238, kWndW - 20, 260 };
+    DrawText(Font_Ellipsis(m_bold, item.c_str(), ir.right - ir.left).c_str(), ir, m_bold, white, center);
+}
+
+// drop-down: label, box with the choice and an arrow, the list opens upwards
+void CLauncherDlg::PaintCombo(int c)
+{
+    const RECT& box = kComboRect[c];
+    const Combo& cb = m_combo[c];
+    const RECT lr = { box.left - kComboLabelW, box.top, box.left - 6, box.bottom };
+    DrawShadowText(kComboLabel[c], lr, m_small, RGB(220, 220, 220), DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 1);
+
+    FillRect(m_renderer, box, RGB(25, 25, 25), 230);
+    FrameRect(m_renderer, box, RGB(120, 120, 120));
+    RECT tr = box;
     tr.left += 6; tr.right -= 20;
-    const std::string cur = Font_Ellipsis(m_small, m_gpus[m_gpuSel].c_str(), tr.right - tr.left);
+    const std::string cur = Font_Ellipsis(m_small, cb.items[cb.sel].c_str(), tr.right - tr.left);
     DrawText(cur.c_str(), tr, m_small, RGB(230, 230, 230), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    const float ax = (float)kGpuRect.right - 12, ay = (float)(kGpuRect.top + kGpuRect.bottom) / 2;
+    const float ax = (float)box.right - 12, ay = (float)(box.top + box.bottom) / 2;
     const SDL_FColor ac = { 0.85f, 0.85f, 0.85f, 1.f };
     const SDL_Vertex arrow[3] = { { { ax - 4, ay - 2 }, ac, { 0, 0 } }, { { ax + 4, ay - 2 }, ac, { 0, 0 } },
                                   { { ax, ay + 3 }, ac, { 0, 0 } } };
     SDL_RenderGeometry(m_renderer, NULL, arrow, 3, NULL, 0);
-    if (m_gpuOpen) {
-        const int n = (int)m_gpus.size();
-        const RECT list = { kGpuRect.left, kGpuRect.top - n * kGpuItemH, kGpuRect.right, kGpuRect.top };
-        FillRect(m_renderer, list, RGB(20, 20, 20), 245);
-        for (int i = 0; i < n; ++i) {
-            RECT r = { list.left, list.top + i * kGpuItemH, list.right, list.top + (i + 1) * kGpuItemH };
-            if (i == m_gpuHover) FillRect(m_renderer, r, RGB(60, 90, 60));
-            r.left += 6; r.right -= 6;
-            const std::string name = Font_Ellipsis(m_small, m_gpus[i].c_str(), r.right - r.left);
-            DrawText(name.c_str(), r, m_small, i == m_gpuSel ? RGB(160, 255, 160) : RGB(220, 220, 220),
-                     DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        }
-        FrameRect(m_renderer, list, RGB(120, 120, 120));
+    if (c != m_comboOpen) return;
+
+    const int n = (int)cb.items.size();
+    const RECT list = { box.left, box.top - n * kComboItemH, box.right, box.top };
+    FillRect(m_renderer, list, RGB(20, 20, 20), 245);
+    for (int i = 0; i < n; ++i) {
+        RECT r = { list.left, list.top + i * kComboItemH, list.right, list.top + (i + 1) * kComboItemH };
+        if (i == m_comboHover) FillRect(m_renderer, r, RGB(60, 90, 60));
+        r.left += 6; r.right -= 6;
+        const std::string name = Font_Ellipsis(m_small, cb.items[i].c_str(), r.right - r.left);
+        DrawText(name.c_str(), r, m_small, i == cb.sel ? RGB(160, 255, 160) : RGB(220, 220, 220),
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     }
-    SDL_RenderPresent(m_renderer);
+    FrameRect(m_renderer, list, RGB(120, 120, 120));
 }
 
 // ---------------------------------------------------------------------------
@@ -286,33 +334,36 @@ void CLauncherDlg::Paint()
 
 void CLauncherDlg::OnMouseMove(int x, int y)
 {
+    if (m_building) { SDL_SetCursor(m_arrow); return; }
     if (m_dsOpen) {
         m_dsHover = DsHitTest(x, y);
         SDL_SetCursor(m_dsHover.part >= DS_UP ? m_hand : m_arrow);
         return;
     }
-    m_hover = m_gpuOpen ? -1 : HitTest(x, y);
-    m_gpuHover = GpuItemAt(x, y);
-    const bool hand = (m_hover >= 0 && !m_building) || m_gpuHover >= 0 || InRect(kGpuRect, x, y);
+    m_hover = m_comboOpen >= 0 ? -1 : HitTest(x, y);
+    m_comboHover = ComboItemAt(x, y);
+    const bool hand = m_hover >= 0 || m_comboHover >= 0 || ComboAt(x, y) >= 0;
     SDL_SetCursor(hand ? m_hand : m_arrow);
 }
 
 void CLauncherDlg::OnClick(int x, int y)
 {
+    if (m_building) return;                          // no input while building
     if (m_dsOpen) { DsClick(x, y); return; }
-    if (m_gpuOpen) {                                 // any click closes the list
-        const int item = GpuItemAt(x, y);
-        m_gpuOpen = false;
-        if (item >= 0) SelectGpu(item);
+    if (m_comboOpen >= 0) {                          // any click closes the list
+        const int item = ComboItemAt(x, y);
+        const int c = m_comboOpen;
+        m_comboOpen = -1;
+        if (item >= 0) SelectItem(c, item);
         OnMouseMove(x, y);
         return;
     }
-    if (InRect(kGpuRect, x, y)) {
-        m_gpuOpen = true;
+    if (const int c = ComboAt(x, y); c >= 0) {
+        m_comboOpen = c;
         OnMouseMove(x, y);
         return;
     }
-    const int btn = m_building ? -1 : HitTest(x, y);  // no input while building
+    const int btn = HitTest(x, y);
     if (btn < 0) return;
     g_Sound.PlayFile(kClick);
     switch (btn) {
@@ -339,16 +390,35 @@ void CLauncherDlg::StartBuild()
         return;
     }
     const std::string msg = "Export the original game data into open formats?\n\n"
-                        "From: " + root + "Data\\\nTo: " + g_strCDRoot + "\n\n"
-                        "Existing files there will be overwritten (settings and savegames are kept).";
+                        "From: " + root + "Data\\\nTo: " + Datasets_StockDir() + "\n\n"
+                        "The Stock_DS folder is deleted and built again. Settings, savegames, custom levels and mods are kept.";
     if (SowShowMessageBox(m_window, "Build assets", msg.c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 
+    // game version: menu UI differs slightly between 1.3 and 1.6
+    const SDL_MessageBoxButtonData verBtn[] = {
+        { 0, 1, "1.3" },
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 2, "1.6" },
+        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
+    };
+    const SDL_MessageBoxData verData = { SDL_MESSAGEBOX_INFORMATION | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, m_window,
+        "Build assets", "Which version of State of War is the original Data folder from?", 3, verBtn, NULL };
+    int ver = 0;
+    if (!SDL_ShowMessageBox(&verData, &ver) || ver == 0) return;
+    m_buildVersion = ver == 1 ? "1.3" : "1.6";
+
     m_buildRoot = root;
+    m_buildItem.clear();
+    m_buildPercent = 0;
     m_building = true;
     m_hover = -1;
     auto worker = [](void* p) -> int {
         CLauncherDlg* self = (CLauncherDlg*)p;
-        AssetBuildResult r = BuildAssets(self->m_buildRoot, g_strCDRoot);
+        AssetBuildResult r = BuildAssets(self->m_buildRoot, g_strCDRoot, self->m_buildVersion,
+            [self](const std::string& what, int percent) {
+                std::lock_guard<std::mutex> lock(self->m_buildLock);
+                self->m_buildItem = what;
+                self->m_buildPercent = percent;
+            });
         self->m_buildOk = r.ok;
         self->m_buildMsg = r.message;
         self->m_buildDone = true;
@@ -368,23 +438,43 @@ void CLauncherDlg::OnBuildDone()
     SowShowMessageBox(m_window, "Build assets", text.c_str(), MB_OK | (m_buildOk ? MB_ICONINFORMATION : MB_ICONERROR));
 }
 
-// GPU used by the game: [Display] Gpu in playerSettings.cfg, empty = high performance GPU
-void CLauncherDlg::InitGpuList()
+// [Display] in playerSettings.cfg: Monitor = 1-based display index (0 = primary),
+// Gpu = adapter name (empty = high performance GPU)
+void CLauncherDlg::InitCombos()
 {
+    for (int c = 0; c < COMBO_COUNT; ++c) {
+        m_combo[c].items.assign(1, kComboAuto[c]);
+        m_combo[c].sel = 0;
+    }
+
+    Combo& mon = m_combo[COMBO_MONITOR];
+    int count = 0;
+    if (SDL_DisplayID* ids = SDL_GetDisplays(&count)) {
+        for (int i = 0; i < count; ++i) {
+            const char* name = SDL_GetDisplayName(ids[i]);
+            SDL_Rect b = {};
+            SDL_GetDisplayBounds(ids[i], &b);
+            mon.items.push_back(StrFormat("%d: %s (%dx%d)", i + 1, name ? name : "Display", b.w, b.h));
+        }
+        SDL_free(ids);
+    }
+    const int m = IniGetInt(SowIniPath(), "Display", "Monitor", 0);
+    if (m > 0 && m < (int)mon.items.size()) mon.sel = m;
+
+    Combo& gpu = m_combo[COMBO_GPU];
     const std::string cur = IniGetString(SowIniPath(), "Display", "Gpu");
-    m_gpus.assign(1, kGpuAuto);
-    m_gpuSel = 0;
     for (const std::string& name : Gfx::Adapters()) {
-        if (name == cur) m_gpuSel = (int)m_gpus.size();
-        m_gpus.push_back(name);
+        if (name == cur) gpu.sel = (int)gpu.items.size();
+        gpu.items.push_back(name);
     }
 }
 
-void CLauncherDlg::SelectGpu(int i)
+void CLauncherDlg::SelectItem(int c, int i)
 {
-    if (i < 0 || i >= (int)m_gpus.size()) return;
-    m_gpuSel = i;
-    IniSetString(SowIniPath(), "Display", "Gpu", i > 0 ? m_gpus[i].c_str() : "");
+    if (i < 0 || i >= (int)m_combo[c].items.size()) return;
+    m_combo[c].sel = i;
+    if (c == COMBO_MONITOR) IniSetInt(SowIniPath(), "Display", "Monitor", i);
+    else IniSetString(SowIniPath(), "Display", "Gpu", i > 0 ? m_combo[c].items[i].c_str() : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +552,7 @@ void CLauncherDlg::OpenDatasets()
     m_dsHover = DsHit();
     m_dsScroll[0] = m_dsScroll[1] = 0;
     m_hover = -1;
-    m_gpuOpen = false;
+    m_comboOpen = -1;
 }
 
 void CLauncherDlg::CloseDatasets()
@@ -562,7 +652,7 @@ void CLauncherDlg::PaintDatasets()
             FrameRect(m_renderer, icon, RGB(90, 90, 90));
 
             const int tl = item.left + 48, tr = item.right - (hover ? 50 : 6);
-            std::string title = ds.name + (ds.version.empty() ? "" : "  v" + ds.version);
+            std::string title = ds.name + (ds.version.empty() ? "" : "  v" + ds.version) + (ds.dll.empty() ? "" : "  [code]");
             const RECT r1 = { tl, item.top + 2, tr, item.top + 17 };
             const RECT r2 = { tl, item.top + 17, tr, item.top + 30 };
             const RECT r3 = { tl, item.top + 30, tr, item.top + 44 };

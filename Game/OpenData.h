@@ -25,6 +25,9 @@ bool IsOpenJpeg(const std::string& path);
 // format, or NULL when not present.
 BYTE* ReadOpenSprite(std::string name, DWORD* outSize);
 
+// One PNG as a malloc'ed sprite frame, its hotspot in the middle of the picture. NULL when not readable.
+BYTE* ReadPngFrame(const std::string& path);
+
 // .tsp sprite set ("sprites2\menu\x.tsp") rebuilt from <dataset>\ExtraSprites.
 // Returns a malloc'ed block in the .tsp format, or NULL when not present.
 BYTE* ReadOpenTsp(std::string name, DWORD* outSize);

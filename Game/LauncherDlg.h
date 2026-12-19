@@ -1,10 +1,11 @@
-// LauncherDlg.h - start window: background image, text buttons, GPU choice, version, dataset manager
+// LauncherDlg.h - start window: background image, text buttons, monitor and GPU choice, version, dataset manager
 #pragma once
 #include "SowCommon.h"
 #include <atomic>
 #include <map>
+#include <mutex>
 
-#define SOW_PROJECT_VERSION "3.0.0"
+#define SOW_PROJECT_VERSION "4.1.0"
 
 class CLauncherDlg
 {
@@ -20,11 +21,14 @@ private:
     void OnMouseMove(int x, int y);
     void OnClick(int x, int y);
     int  HitTest(int x, int y) const;
-    int  GpuItemAt(int x, int y) const;              // open GPU list: item under (x, y), -1 none
+    int  ComboAt(int x, int y) const;                // closed combo box under (x, y), -1 none
+    int  ComboItemAt(int x, int y) const;            // open combo list: item under (x, y), -1 none
+    void PaintCombo(int c);
     void StartBuild();                               // confirm, then build on a worker thread
     void OnBuildDone();
-    void InitGpuList();
-    void SelectGpu(int i);
+    void PaintBuild();                               // overlay with the build progress
+    void InitCombos();
+    void SelectItem(int c, int i);
     void DrawText(const char* s, const RECT& r, SowFont* font, COLORREF col, UINT fmt, BYTE alpha = 255);
     void DrawShadowText(const char* s, const RECT& r, SowFont* font, COLORREF col, UINT fmt, int off, BYTE alpha = 255);
     static SDL_HitTestResult SDLCALL HitTestCb(SDL_Window* w, const SDL_Point* pt, void* self);
@@ -53,10 +57,11 @@ private:
     int   m_hover = -1;
     int   m_result = 0;                              // IDOK / IDCANCEL once closed
 
-    std::vector<std::string> m_gpus;                 // [0] = auto
-    int   m_gpuSel = 0;
-    bool  m_gpuOpen = false;
-    int   m_gpuHover = -1;
+    // drop-downs: COMBO_* in the .cpp, item [0] = auto
+    struct Combo { std::vector<std::string> items; int sel = 0; };
+    Combo m_combo[2];
+    int   m_comboOpen = -1;                          // open drop-down, -1 none
+    int   m_comboHover = -1;                         // item under the mouse in the open list
 
     bool  m_dsOpen = false;
     bool  m_dsChanged = false;
@@ -67,5 +72,8 @@ private:
     std::atomic<bool> m_building{ false };
     std::atomic<bool> m_buildDone{ false };
     bool  m_buildOk = false;
-    std::string m_buildRoot, m_buildMsg;
+    std::mutex  m_buildLock;                         // guards the two below
+    std::string m_buildItem;
+    int         m_buildPercent = 0;
+    std::string m_buildRoot, m_buildMsg, m_buildVersion;
 };

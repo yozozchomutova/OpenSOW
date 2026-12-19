@@ -8,6 +8,7 @@
 // itself (CGameFrame::Serialize) is in SaveGame.cpp.
 // NOT original: the stream goes through memory instead of the temp file savegame\tNN.
 #include "SaveLoad.h"
+#include "PlayerInput.h"
 #include "Font.h"
 #include "SaveGame.h"
 #include "SaveArchive.h"
@@ -284,6 +285,7 @@ bool LoadGameSlot(int slot)
         g_Sound.SetActive(true);
         return false;
     }
+    PlayerInput_ResetChains();
     s_justLoaded = true;
     SowLog("LoadGameSlot(%d): %u bytes, land %d", slot, (unsigned)data.size(), g_lastLevel);
     return true;

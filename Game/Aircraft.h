@@ -72,6 +72,9 @@ public:
     bool  m_fired;                                     // first weapon drop done
 
 private:
+    SowFrame TriplerFrame() const;
+    int  TriplerStep() const;
+    int  DrawX() const;
     bool StepBomber(int phase);
     bool StepCarryall(int phase);
     bool StepTripler();
@@ -93,6 +96,8 @@ void RemoveAircraft(int player, int slot);
 // new + Init + AddAircraft; payload >= 0 overrides the carry-all cargo (+0x88)
 // and xShift moves the start point (both used by the land 1 / 4 openings..)
 CAircraft* LaunchAircraft(int type, int x, int y, int player, int payload = -1, int xShift = 0);
+// One meteor falling on (x, y) in map pixels (the meteor strike, code mods)
+void DropMeteor(int x, int y, int player);
 // Player air strike queue: one launch per AIR_QUEUE_DELAY ticks
 enum { AIR_QUEUE_DELAY = 180 };
 void QueueAirStrike(int type, int x, int y, int player);
@@ -120,6 +125,7 @@ bool AircraftStats(int type, int& hp, int& speed);
 // The air effect list (crash explosions, fighter smoke), drawn above the aircraft
 void UpdateAirEffects();
 void AddAirEffect(class CEffect* e);
+const std::vector<class CEffect*>& AirEffects();
 
 // ---------------------------------------------------------------------------
 //  Clouds

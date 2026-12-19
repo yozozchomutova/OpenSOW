@@ -76,7 +76,7 @@ target_compile_definitions(volk PUBLIC VK_NO_PROTOTYPES)
 target_link_libraries(volk PUBLIC ${CMAKE_DL_LIBS})
 
 # ---------------------------------------------------------------------------
-# Game code (everything but main(): shared by the game and the dedicated server)
+# Game code (everything but main(); the dedicated server uses a part of it)
 # ---------------------------------------------------------------------------
 file(GLOB OPENSOW_SOURCES CONFIGURE_DEPENDS Game/*.cpp Game/*.h)
 list(FILTER OPENSOW_SOURCES EXCLUDE REGEX "/Game/Main\\.cpp$")
@@ -88,20 +88,20 @@ if(NOT WIN32)
     target_link_libraries(thirdparty PUBLIC m)
 endif()
 
-add_library(opensow_core STATIC ${OPENSOW_SOURCES})
-target_include_directories(opensow_core PUBLIC Game)
-target_link_libraries(opensow_core PUBLIC enet SDL3::SDL3-static volk thirdparty)
-if(WIN32)
-    target_compile_definitions(opensow_core PUBLIC _MBCS)
-    if(MSVC)
-        target_compile_options(opensow_core PRIVATE /MP /sdl)
-    endif()
-endif()
-
 # ---------------------------------------------------------------------------
 # Game
 # ---------------------------------------------------------------------------
 if(OPENSOW_BUILD_GAME)
+    add_library(opensow_core STATIC ${OPENSOW_SOURCES})
+    target_include_directories(opensow_core PUBLIC Game)
+    target_link_libraries(opensow_core PUBLIC enet SDL3::SDL3-static volk thirdparty)
+    if(WIN32)
+        target_compile_definitions(opensow_core PUBLIC _MBCS)
+        if(MSVC)
+            target_compile_options(opensow_core PRIVATE /MP /sdl)
+        endif()
+    endif()
+
     add_executable(OpenSOW WIN32 MACOSX_BUNDLE Game/Main.cpp)
     target_link_libraries(OpenSOW PRIVATE opensow_core)
     if(WIN32)
@@ -112,8 +112,25 @@ endif()
 
 # ---------------------------------------------------------------------------
 # Dedicated server (console; runs the game logic, needs the OpenSOWData folder)
+# Headless: no renderer, sound, video or UI files and no SDL library (SDL headers only).
+# OpenSOWServer/ServerStubs.cpp and ServerSdl.cpp stand in for what the game logic calls.
 # ---------------------------------------------------------------------------
 if(OPENSOW_BUILD_SERVER)
-    add_executable(OpenSOWServer OpenSOWServer/OpenSOWServer.cpp)
-    target_link_libraries(OpenSOWServer PRIVATE opensow_core)
+    set(OPENSOW_SERVER_SOURCES ${OPENSOW_SOURCES})
+    foreach(f Renderer LevelEditorWindows LevelEditorMask MainMenu Intro SgvPlayer LauncherDlg InGameMenu
+              Sound SpriteFont Font UiWindow UiButton Input KeyBindings Options GameFrame States
+              WinLose Statistics NetworkLobby)
+        list(FILTER OPENSOW_SERVER_SOURCES EXCLUDE REGEX "/Game/${f}\\.cpp$")
+    endforeach()
+    add_executable(OpenSOWServer OpenSOWServer/OpenSOWServer.cpp OpenSOWServer/ServerStubs.cpp
+                   OpenSOWServer/ServerSdl.cpp ${OPENSOW_SERVER_SOURCES})
+    target_include_directories(OpenSOWServer PRIVATE Game)
+    find_package(Threads REQUIRED)
+    target_link_libraries(OpenSOWServer PRIVATE enet SDL3::Headers thirdparty Threads::Threads ${CMAKE_DL_LIBS})
+    if(WIN32)
+        target_compile_definitions(OpenSOWServer PRIVATE _MBCS)
+        if(MSVC)
+            target_compile_options(OpenSOWServer PRIVATE /MP /sdl)
+        endif()
+    endif()
 endif()

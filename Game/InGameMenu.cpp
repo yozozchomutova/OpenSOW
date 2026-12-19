@@ -5,6 +5,7 @@
 #include "SowGlobals.h"
 #include "LoadingScreen.h"
 #include "LoadMission.h"
+#include "NetGame.h"
 #include "LevelMap.h"
 #include "Briefing.h"
 #include "CoreInit.h"
@@ -25,7 +26,7 @@ enum { SND_MENU = 0x23, SND_HOVER = 0x24, SND_ITEM = 0x25, SND_YES = 0x26, SND_N
 // "menu\ingame" frames
 enum { F_BACK = 0, F_ITEM = 1, F_NO = 7, F_NO_HOVER = 8, F_YES = 9, F_YES_HOVER = 10 };
 
-// The frozen game frame under the pause / ESC menu, every other row black
+// The frozen game frame under the ESC menu, every other row black
 static Gfx::Texture* s_frozen;
 static void FreezeFrame()
 {
@@ -34,6 +35,12 @@ static void FreezeFrame()
 }
 static void DrawFrozenFrame()
 {
+    // multiplayer isn't frozen; a scaled menu canvas can't hold the world, the picture stays there
+    if (NetGame_Active() && g_pBackBuffer && g_pBackBuffer->Width() == g_screenW) {
+        InGame_Draw();
+        Gfx::Scanlines(0, Gfx::Rgba(0, 0, 0), Gfx::BLEND_OPAQUE);
+        return;
+    }
     const RECT full = { 0, 0, g_screenW, g_screenH };
     const Gfx::Color black = Gfx::Rgba(0, 0, 0);
     if (Gfx::IsValid(s_frozen)) Gfx::Draw(s_frozen, full, nullptr, Gfx::White, Gfx::BLEND_OPAQUE);
@@ -48,35 +55,6 @@ static bool EscHit()
     bool hit = (g_keys[DIK_ESCAPE] & 0x80) && !(s_prevEsc & 0x80);
     s_prevEsc = g_keys[DIK_ESCAPE];
     return hit;
-}
-
-// ===========================================================================
-// State 15, the pause (key P): frozen frame, "P A U Z A" in the middle; P resumes
-// ===========================================================================
-void Pause_StateHandler()
-{
-    static bool prevP = true;                          // NOT original: edge of the pause action
-    static SowFont* s_font = Font_Create(0x1C, true, "Courier New CE", false);
-    if (g_49FBAC) {
-        g_49FBAC = false;
-        FreezeFrame();
-        prevP = Action_Down(ACT_PAUSE);
-    }
-    DrawFrozenFrame();
-    const char* t = "P A U Z A";
-    const SIZE sz = Gfx::TextSize(t, s_font);
-    const int x = g_screenW / 2 - sz.cx / 2, y = g_screenH / 2 - sz.cy / 2;
-    Gfx::TextAt(x + 2, y + 2, t, s_font, Gfx::Rgba(0, 0, 0));
-    Gfx::TextAt(x, y, t, s_font, Gfx::White);
-
-    const bool pauseDown = Action_Down(ACT_PAUSE);
-    const bool hit = pauseDown && !prevP;
-    prevP = pauseDown;
-    if (hit) {
-        g_Map.m_dirty = 1;
-        SetGameState(7);
-    }
-    if (GetGameState() != 15) Gfx::FreeTexture(s_frozen);
 }
 
 // ===========================================================================
@@ -182,7 +160,8 @@ int CInGameMenu::Tick()
         for (int i = 0; i < NUM_ITEMS; ++i) {
             // network game: no load / save
             if (g_prevSelection != -1 && (i == I_LOAD || i == I_SAVE)) continue;
-            // multiplayer: no load / save / restart (never here)
+            // multiplayer: no load / save / restart
+            if (NetGame_Active() && (i == I_LOAD || i == I_SAVE || i == I_RESTART)) continue;
             if (!(m_item[i].HitTest(mx, my) && click)) continue;
             m_item[i].Press(5);
             switch (i) {

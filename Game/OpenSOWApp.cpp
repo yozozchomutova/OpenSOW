@@ -1,10 +1,12 @@
 // OpenSOWApp.cpp - entry point, data folder lookup, main loop and global helpers
 #include "OpenSOWApp.h"
 #include "SowGlobals.h"
+#include "NetGame.h"
 #include "Timer.h"
 #include "GameFrame.h"
 #include "LauncherDlg.h"
 #include "Datasets.h"
+#include "ModLoader.h"
 #include "CoreInit.h"
 #include "LoadingScreen.h"
 #include <cstdarg>
@@ -246,8 +248,10 @@ bool COpenSOWApp::InitDedicated()
     if (!m_bAssetsReady) return FatalError("Game data not found (run the game once to build OpenSOWData): " + g_strCDRoot);
     Datasets_Load();
     if (!SDL_Init(0)) return FatalError(std::string("SDL_Init failed: ") + SDL_GetError());
+    Mods_PreLoad();
     if (!InitCore()) return FatalError("Core init failed");
     if (!LoadGameSprites()) return FatalError("Cannot load the game sprites");
+    Mods_PostLoad();
     g_prevSelection = -1;
     SowLog("Game data loaded from %s", g_strCDRoot.c_str());
     return true;
@@ -256,6 +260,7 @@ bool COpenSOWApp::InitDedicated()
 int COpenSOWApp::Run()
 {
     CGameFrame* frame = GetGameFrame();
+    Mods_PreLoad();
     if (!frame->Init()) {
         SowLog("Init failed");
         frame->Shutdown();
@@ -265,7 +270,7 @@ int COpenSOWApp::Run()
     ResetGameTimer();
 
     for (SDL_Event e;;) {
-        const bool paused = g_pauseWhenMinimized && (SDL_GetWindowFlags(frame->m_window) & SDL_WINDOW_MINIMIZED);
+        const bool paused = g_pauseWhenMinimized && !NetGame_Active() && (SDL_GetWindowFlags(frame->m_window) & SDL_WINDOW_MINIMIZED);
         if (paused) SDL_WaitEvent(NULL);
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT) {
@@ -280,6 +285,7 @@ int COpenSOWApp::Run()
 
 void COpenSOWApp::ExitInstance()
 {
+    Mods_Exit();                                     // server (the game: CGameFrame::Shutdown)
     delete m_pMainWnd;
     m_pMainWnd = NULL;
     if (s_log) { fclose(s_log); s_log = NULL; }

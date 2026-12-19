@@ -1,7 +1,9 @@
 // Projectile.cpp – projectiles and effect sprites, see Projectile.h
 #include "Projectile.h"
+#include "Renderer.h"
 #include "SowGlobals.h"
 #include "LoadingScreen.h"
+#include "SpritePack.h"
 #include "LevelMap.h"
 #include "Building.h"
 #include "Unit.h"
@@ -15,6 +17,10 @@ extern int g_70D728, g_70D72C;                        // per-player values (Scri
 CProjectile* g_projectiles[3][MAX_PROJECTILES];
 int          g_projectileCount[3];
 std::vector<CEffect*> g_effects;
+int   g_advancerSparks = 0;
+float g_advancerSparkTime = 1.f;
+
+static const Gfx::Color kTrailColor = { 0, 0, 0, 0.5f };   // missile / shell trail: black, opacity of a fresh puff
 
 static int RandN(int n) { return n > 0 ? rand() % n : 0; }
 extern SowFrame g_menuLights[50];                      // 001_lights.tsp (MainMenu.cpp)
@@ -472,6 +478,7 @@ bool CProjectile::NabBlastStep(int steps)
         const int ey = RandN(32) + by - 16;
         e->Init(RandN(32) + bx - 16, ey, 3, g_spr_e_unit2, 0, 0x1D, 1, true);
         e->m_type = 6;
+        e->m_blast = BLAST_MEDIUM;
         AddEffect(e);
         SplashDamage(bx, by, 0x172 - m_ringIdx, m_player, m_kind);
     }
@@ -574,6 +581,7 @@ void CProjectile::Impact()
     if (blast >= 0) {
         CEffect* e = new CEffect;
         e->InitBlast(m_x, m_y, blast);
+        if (m_kind == 0x18 || m_kind == 0x19) e->m_blast = BLAST_BIG;   // meteors
         AddEffect(e);
     }
     SowFrame* fall = NULL; int fallN = 0, fallX = m_x;
@@ -592,12 +600,14 @@ void CProjectile::Impact()
         CEffect* e = new CEffect;
         e->Init(m_x, m_y, 4, g_spr_fighter_ex, 0, 0x2D, 1, true);
         e->m_type = 6;
+        e->m_blast = BLAST_BIG;
         AddEffect(e);
     }
     if (m_kind == 0x12) {                              // bomba_ex 0..0x0C
         CEffect* e = new CEffect;
         e->Init(m_x, m_y, 4, g_spr_bomba_ex, 0, 0x0D, 1, true);
         e->m_type = 6;
+        e->m_blast = BLAST_BIG;
         AddEffect(e);
         // two craters on free ground: not reconstructed
     }
@@ -667,7 +677,13 @@ void CProjectile::Impact()
                 b->m_damageBy[m_player] += v;
                 b->m_118 = 1;
                 CEffect* e = new CEffect;
-                e->Init(m_x, m_y, 2, g_spr_bodky_r, 6, 0x10, 1, true);
+                if (g_advancerSparks > 0) {
+                    static unsigned s_seed;            // not the game's random numbers: picture only
+                    e->Init(m_x, m_y, 1, g_spr_bodky_r, 0, 1, max(1, (int)(60 * g_advancerSparkTime)), true);
+                    e->m_sparks = g_advancerSparks;
+                    e->m_seed = ++s_seed;
+                } else
+                    e->Init(m_x, m_y, 2, g_spr_bodky_r, 6, 0x10, 1, true);
                 e->m_type = 6;
                 AddEffect(e);
             }
@@ -722,6 +738,7 @@ void CProjectile::DrawShadow(WORD* bits, int pitch)
 // ===========================================================================
 void CProjectile::Draw(WORD* bits, int pitch)
 {
+    Gfx::GlowScope glow;
     switch (m_kind) {
     case 1:
         DrawSprite(m_x, m_y, false, g_spr_missile[m_dir & 31], bits, pitch);
@@ -814,8 +831,10 @@ void CEffect::InitBlast(int x, int y, int size)
         g_spr_blast_verysmall, g_spr_blast_small, g_spr_blast_medium, g_spr_blast_big,
         g_spr_blast2_defrag, g_spr_blast2_artligh, g_spr_blast2_artheav };
     int n = (size == 4) ? 0x17 : (size == 5 || size == 6) ? 0x1E : 0x16;
+    static const Blast kBlasts[7] = { BLAST_SMALL, BLAST_SMALL, BLAST_MEDIUM, BLAST_BIG, BLAST_SMALL, BLAST_MEDIUM, BLAST_MEDIUM };
     Init(x, y, 4, kSets[size < 0 || size > 6 ? 0 : size], 0, n, 1, true);
     m_type = 6;
+    m_blast = kBlasts[size < 0 || size > 6 ? 0 : size];
 }
 
 // ===========================================================================
@@ -839,11 +858,36 @@ bool CEffect::Update()
 // draw the current frame (through; drawn directly here
 //  added when +0x1C is set)
 // ===========================================================================
+// Dots flying away from the centre, slowing down, falling a little and fading
+static void DrawSparks(const CEffect& e)
+{
+    const float t = (float)e.m_frame / e.m_frames.size(), out = 1.f - (1.f - t) * (1.f - t);
+    unsigned n = e.m_seed * 2654435761u;
+    auto random = [&] { n = n * 1664525u + 1013904223u; return (n >> 16) / 65535.f; };
+    for (int i = 0; i < e.m_sparks; ++i) {
+        const float angle = (i + random()) * 6.2831853f / e.m_sparks, dist = (14.f + 30.f * random()) * out;
+        const float x = e.m_x + cosf(angle) * dist, y = e.m_y + sinf(angle) * dist * 0.8f + 14.f * t * t;
+        const float size = (1.1f + 0.5f * random()) * (1.f - 0.6f * t);
+        Gfx::DrawSpriteScaled(e.m_frames[e.m_frame], x - g_scrollX, y - g_scrollY, size,
+                              Gfx::Color{ 1, 1, 1, 1.f - t * t }, Gfx::BLEND_ADD);
+    }
+}
+
 void CEffect::Draw(WORD* bits, int pitch)
 {
     if (m_frame < 0 || m_frame >= (int)m_frames.size() || !m_frames[m_frame]) return;
-    if (m_additive) DrawSpriteAdd(m_x, m_y, false, m_frames[m_frame], bits, pitch);
-    else            DrawSprite(m_x, m_y, false, m_frames[m_frame], bits, pitch);
+    Gfx::GlowScope glow(m_glow && m_type != 0x0E && m_type != 9);   // smoke doesn't
+    if (m_type == 0x0E && !bits) {                     // missile / shell trail: dark smoke
+        Gfx::MaskTest(0, 0);
+        Gfx::DrawSmoke(m_frames[m_frame], (float)(m_x - g_scrollX), (float)(m_y - g_scrollY), 1.f, kTrailColor);
+        return;
+    }
+    if (m_sparks > 0) { DrawSparks(*this); return; }
+    SowFrame frame = m_frames[m_frame];
+    if (m_frame + 1 < (int)m_frames.size())            // in-between frames of mods
+        frame = FrameBefore(frame, m_frames[m_frame + 1], m_delay - m_timer, m_delay);
+    if (m_additive) DrawSpriteAdd(m_x, m_y, false, frame, bits, pitch);
+    else            DrawSprite(m_x, m_y, false, frame, bits, pitch);
 }
 
 // ===========================================================================
@@ -900,6 +944,16 @@ void UpdateProjectiles(int p)
         --g_projectileCount[p];
 }
 
+void Projectiles_ForgetUnit(int player, int slot)
+{
+    for (int p = 0; p < 3; ++p)
+        for (int i = 0; i < g_projectileCount[p] && i < MAX_PROJECTILES; ++i) {
+            CProjectile* pr = g_projectiles[p][i];
+            if (pr && pr->m_targetKind == 1 && pr->m_targetPlayer == player && pr->m_targetSlot == slot)
+                pr->m_targetKind = 0;
+        }
+}
+
 // Update every effect; false deletes it (vtable +4) and closes the gap
 void UpdateEffects()
 {
@@ -940,6 +994,7 @@ void DrawProjectiles()
 // ===========================================================================
 void CProjectile::DrawSatLaser(WORD* bits, int pitch)
 {
+    Gfx::GlowScope glow;
     if (m_kind != 10 || m_pathLen < 2) return;
     const int x = m_path[m_pathLen - 2];               // +0xD3C + len * 4
     int y = m_path[m_pathLen - 1] - 0x17;              // +0xD40 + len * 4
@@ -976,6 +1031,11 @@ void SpawnWreckSmoke(int x, int y)
 {
     WreckSmoke s = { x, y, 20, 5 };
     s_wreckSmoke.push_back(s);
+}
+
+void SmokingWrecks(std::vector<POINT>& out)
+{
+    for (const WreckSmoke& s : s_wreckSmoke) out.push_back(POINT{ s.x, s.y });
 }
 
 void UpdateWreckSmoke()

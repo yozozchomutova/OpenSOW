@@ -12,6 +12,16 @@ namespace {
 struct Ctx
 {
     AssetBuildResult* r;
+    const AssetBuildProgress* progress;
+    int from = 0, to = 0;                       // percent range of the current step
+
+    void Step(int percent) { from = to; to = percent; }   // next step, ends at `percent`
+    void Progress(const std::string& what, size_t done, size_t total)
+    {
+        if (!*progress) return;
+        const double part = total ? min(1.0, (double)done / total) : 0.0;
+        (*progress)(what, from + (int)((to - from) * part));
+    }
     void Fail(const std::string& what)
     {
         ++r->errors;
@@ -87,13 +97,23 @@ void ListTree(const std::string& dir, const std::string& rel, std::vector<std::s
     for (const std::string& f : SowListDir(dir + rel, false)) out.push_back(rel + f);
 }
 
+} // namespace
+
 // ---------------------------------------------------------------------------
 //  .srf -> the JPEG inside (same rules as LoadSrfToSurface in JpegLoader.cpp)
 // ---------------------------------------------------------------------------
-const BYTE kSrfScrambled[48] = {
+static const BYTE kSrfScrambled[48] = {
     0x41,0x03,0xCD,0xB7,0x9D,0x1C,0x40,0x1C,0x81,0x41,0x21,0x64,0xB2,0x30,0x3F,0xAF,
     0xD2,0xA8,0xC8,0x18,0x07,0xE0,0xC2,0x35,0x82,0x0F,0x7D,0x73,0x8D,0xB8,0xF6,0x99,
     0xB1,0xD7,0x58,0x34,0xD4,0xC4,0x9B,0x13,0x31,0x54,0x10,0xCC,0x24,0x29,0xE3,0xFD };
+
+// Folder of a music track under Sounds/Music/ (Sound.h)
+const char* SowMusicFolder(const std::string& file)
+{
+    if (!_strnicmp(file.c_str(), "brief", 5)) return "Briefing";
+    if (!_strnicmp(file.c_str(), "level", 5)) return "Ingame";
+    return "Menu";
+}
 
 // Cuts the JPEG out of a .srf file; false on an unknown layout
 bool SrfJpeg(const std::vector<BYTE>& b, std::vector<BYTE>& jpg)
@@ -108,6 +128,8 @@ bool SrfJpeg(const std::vector<BYTE>& b, std::vector<BYTE>& jpg)
     jpg[0] = 0xFF; jpg[1] = 0xD8;
     return true;
 }
+
+namespace {
 
 void SrfToJpg(Ctx& c, const std::string& src, const std::string& dst)
 {
@@ -242,6 +264,38 @@ void ExportFrameBlock(Ctx& c, const BYTE* data, size_t size, FrameKind kind,
     if (bad) SowLog("BuildAssets: %s: %d of %d frames kept raw (empty)", srcName.c_str(), bad, n);
 }
 
+// Sentry turrets have no .sha: their sprite blacked out, moved like the original tank gun shadows
+const int TURRET_SHADOW_X = 5, TURRET_SHADOW_Y = -1;
+
+bool IsSentryTurret(const std::string& lowerName)      // units/tur_01_blue.ps6 ...
+{
+    const size_t at = lowerName.find("tur_0");
+    return at != std::string::npos && lowerName.substr(at + 6) == "_blue.ps6";
+}
+
+void ExportTurretShadow(Ctx& c, const BYTE* data, size_t size, const std::string& dir)
+{
+    std::string info = "# v2  frame kind  w h hotX hotY canvasW canvasH canvasCX canvasCY\r\n";
+    std::vector<DWORD> px;
+    size_t pos = 0;
+    for (int n = 0; pos + 4 <= size; ++n) {
+        const DWORD fs = *(const DWORD*)(data + pos);
+        pos += 4;
+        if (fs == 0 || pos + fs > size) break;
+        const BYTE* f = data + pos;
+        pos += fs;
+        int w = 0, h = 0;
+        if (!DecodeFrame(f, fs, FK_PIXELS, px, w, h)) { c.Fail("turret shadow: bad frame for " + dir); return; }
+        for (DWORD& p : px)
+            if (p) p = 0x80000000u;
+        if (!SavePng(c, dir + StrFormat("/%03d.png", n), px, w, h)) return;
+        const short* hd = (const short*)f;
+        info += StrFormat("%03d png  %d %d %d %d %d %d %d %d\r\n", n, hd[0], hd[1], hd[2] - TURRET_SHADOW_X,
+                          hd[3] - TURRET_SHADOW_Y, hd[4], hd[5], hd[6], hd[7]);
+    }
+    WriteAll(c, dir + "/frames.txt", (const BYTE*)info.c_str(), info.size());
+}
+
 FrameKind KindForExt(const std::string& ext)
 {
     if (ext == "msk") return FK_MASK;
@@ -285,6 +339,7 @@ void StepLevels(Ctx& c, const std::string& data, const std::string& out)
     std::string dst = out + "CampaignLevels/";
     static const char* exts[] = { "edt", "srf", "map", "tmi", "til", "sgv" };
     for (int m = 0; m <= 22; ++m) {
+        c.Progress(StrFormat("Level files: M%02d", m), m, 50);
         for (const char* e : exts) {
             std::string name; name = StrFormat("M%02d.%s", m, e);
             if (!FileExists(src + name)) continue;  // not every mission has every file
@@ -297,11 +352,13 @@ void StepLevels(Ctx& c, const std::string& data, const std::string& out)
     for (int m = 0; m <= 22; ++m) {
         std::string stem; stem = StrFormat("M%02d", m);
         if (!FileExists(src + stem + ".map")) continue;
+        c.Progress("Converting level: " + stem, 23 + m, 50);
         BuildSowLevel(c, src + stem, dst + stem + ".sowlvl", stem.c_str());
     }
     static const char* vids[] = { "mA", "mB", "mI", "mO" };
     for (const char* v : vids) {
         std::string name = std::string(v) + ".sgv";
+        c.Progress("Video: " + name, 46 + (&v - vids), 50);
         if (!FileExists(src + name)) { c.Fail("missing " + src + name); continue; }
         Copy(c, src + name, out + "Videos/" + v + ".mpg");
     }
@@ -316,7 +373,9 @@ void StepGeneric(Ctx& c, const std::string& data, const std::string& out)
 void StepPictures(Ctx& c, const std::string& data, const std::string& out)
 {
     std::string src = data + "PICTURES/";
-    for (const std::string& f : ListFiles(src, "*")) {
+    const std::vector<std::string> files = ListFiles(src, "*");
+    for (const std::string& f : files) {
+        c.Progress("Picture: " + f, &f - files.data(), files.size());
         std::string e = ExtOf(f);
         std::string dst = out + "Pictures/" + StemOf(f) + ".jpg";
         if (e == "srf") SrfToJpg(c, src + f, dst);
@@ -368,6 +427,7 @@ void StepSounds(Ctx& c, const std::string& data, const std::string& out)
     std::vector<std::string> files;
     ListTree(src, "", files);
     for (const std::string& f : files) {
+        c.Progress("Sound: " + f, &f - files.data(), files.size());
         const std::string dst = SoundTarget(f);
         if (!dst.empty()) Copy(c, src + f, out + "Sounds/" + dst);
     }
@@ -381,6 +441,7 @@ void StepSprites2(Ctx& c, const std::string& data, const std::string& out)
     for (const std::string& f : files) {
         std::string e = ExtOf(f);
         if (e != "tsp" && e != "tsp_") continue;
+        c.Progress("Extra sprite: " + f, &f - files.data(), files.size());
         std::vector<BYTE> b;
         if (!ReadAll(src + f, b)) { c.Fail("cannot read " + src + f); continue; }
         std::string dir = out + "ExtraSprites/" + StemOf(f);
@@ -396,6 +457,10 @@ void StepSpritePack(Ctx& c, const std::string& data, const std::string& out)
     FILE* df = SowFopen(data + "sprites.data", "rb");
     if (!df) { c.Fail("cannot open " + data + "sprites.data"); return; }
 
+    fseek(df, 0, SEEK_END);
+    const size_t total = (size_t)ftell(df);
+    size_t done = 0;                                 // bytes of the entries before this one
+
     size_t p = 4;
     DWORD count = *(const DWORD*)(info.data() + p); p += 4;
     std::vector<BYTE> blk;
@@ -406,6 +471,8 @@ void StepSpritePack(Ctx& c, const std::string& data, const std::string& out)
         if (p + 8 > info.size()) break;
         DWORD ofs = *(const DWORD*)(info.data() + p), size = *(const DWORD*)(info.data() + p + 4);
         p += 8;
+        c.Progress("Sprite: " + name, done, total);
+        done += size;
 
         std::string e = ExtOf(name);
         // po1/po2 (muzzle offsets) are hardcoded in UnitMuzzleData.cpp, not built here
@@ -419,25 +486,39 @@ void StepSpritePack(Ctx& c, const std::string& data, const std::string& out)
         std::replace(dir.begin(), dir.end(), '.', '_');                                     // each image -> its own folder
         ExportFrameBlock(c, blk.data(), blk.size(), KindForExt(e),
                          out + "Sprites/" + dir, name);
+        if (IsSentryTurret(Lower(name)))
+            ExportTurretShadow(c, blk.data(), blk.size(),
+                               out + "Sprites/" + dir.substr(0, dir.size() - 3) + "sha");
     }
     fclose(df);
 }
 
-void StepInfo(Ctx& c, const std::string& out)
+void StepInfo(Ctx& c, const std::string& out, const std::string& gameVersion)
 {
-    static const char kJson[] =
+    const std::string json =
         "{\n"
         "  \"ds_name\": \"Stock\",\n"
         "  \"ds_author\": \"OpenSOW\",\n"
         "  \"ds_description\": \"Original State of War game data\",\n"
-        "  \"ds_version\": \"1.0.0\"\n"
+        "  \"ds_version\": \"1.0.0\",\n"
+        "  \"game_version\": \"" + gameVersion + "\"\n"
         "}\n";
-    WriteAll(c, out + "dataset.json", (const BYTE*)kJson, sizeof kJson - 1);
+    WriteAll(c, out + "dataset.json", (const BYTE*)json.data(), json.size());
 }
 
 } // namespace
 
-AssetBuildResult BuildAssets(const std::string& dataRoot, const std::string& rootDir)
+bool JpegToSrf(const std::vector<BYTE>& jpg, std::vector<BYTE>& srf)
+{
+    if (jpg.size() < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8) return false;
+    srf.assign(53, 0);
+    memcpy(srf.data(), kSrfScrambled, sizeof kSrfScrambled);
+    srf.insert(srf.end(), jpg.begin(), jpg.end());
+    return true;
+}
+
+AssetBuildResult BuildAssets(const std::string& dataRoot, const std::string& rootDir, const std::string& gameVersion,
+                             const AssetBuildProgress& progress)
 {
     const std::string outDir = rootDir + SOW_STOCK_DS "/";
     AssetBuildResult r;
@@ -447,15 +528,34 @@ AssetBuildResult BuildAssets(const std::string& dataRoot, const std::string& roo
         return r;
     }
 
-    Ctx c{ &r };
+    // the old build goes only when the new one can be made
+    for (const char* f : { "generic.file", "sprites.info", "sprites.data" })
+        if (!SowIsFile(data + f)) {
+            r.message = "Missing file: " + data + f;
+            return r;
+        }
 
+    Ctx c{ &r, &progress };
+
+    // step ends in percent, roughly by build time (sprite PNGs take most of it)
+    c.Step(3);
+    c.Progress("Removing the old build", 0, 1);
+    // only Stock_DS: everything else in OpenSOWData is user data
+    if (!SowRemoveTree(rootDir + SOW_STOCK_DS)) SowLog("BuildAssets: some old files in %s stay", outDir.c_str());
     SowLog("BuildAssets: %s -> %s", data.c_str(), outDir.c_str());
+    c.Step(13);
     StepLevels(c, data, outDir);
+    c.Step(14);
     StepPictures(c, data, outDir);
+    c.Step(16);
     StepSounds(c, data, outDir);
+    c.Step(22);
     StepSprites2(c, data, outDir);
+    c.Step(99);
     StepSpritePack(c, data, outDir);
-    StepInfo(c, outDir);
+    c.Step(100);
+    c.Progress("Finishing", 0, 1);
+    StepInfo(c, outDir, gameVersion);
     StepGeneric(c, data, outDir);                    // last: its presence means "built"
 
 

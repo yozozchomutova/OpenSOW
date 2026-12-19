@@ -5,6 +5,9 @@
 #include "Briefing.h"
 #include "LoadMission.h"
 #include "NetGame.h"
+#include "NetSync.h"
+#include "InGameUI.h"
+#include "GameFrame.h"
 
 bool ServerGame_Init(int argc, char** argv)
 {
@@ -26,6 +29,7 @@ bool ServerGame_Start(const std::vector<uint8_t>& levelFile)
     g_curProfile = 0;
     if (!LoadMission("", 0)) return false;
     ResetTicks();
+    NetSync_ServerReset();
     return true;
 }
 
@@ -38,5 +42,13 @@ void ServerGame_Tick()
 }
 
 void ServerGame_Execute(int team, const NetProto::Order& o) { NetGame_Execute(team, o); }
+
+bool ServerGame_Paused() { return g_paused; }
+
+NetProto::Order ServerGame_PauseOrder(bool on) { return NetGame_PauseOrder(on); }
+
+bool ServerGame_Cheat(int team, const std::string& cheat, int x, int y) { return RunCheat(cheat, team, x, y); }
+
+bool ServerGame_WriteUpdate(NetProto::Writer& w, bool withHash) { return NetSync_WriteUpdate(w, withHash); }
 
 std::vector<uint8_t> ServerGame_Snapshot() { return NetGame_MakeSnapshot(); }

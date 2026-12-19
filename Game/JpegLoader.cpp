@@ -31,11 +31,10 @@ static BYTE* DecodeRgb24(const std::string& file, const BYTE* bytes, int size, i
     return stbi_load_from_memory(data.data(), (int)data.size(), pw, ph, &n, 3);
 }
 
-static SowSurface* DecodeJpeg(const std::string& file, const BYTE* bytes, int size,
-                                       int* outW, int* outH)
+SowSurface* LoadJpegToSurface(const std::string& file, int* outW, int* outH)
 {
     int w = 0, h = 0;
-    BYTE* rgb = DecodeRgb24(file, bytes, size, &w, &h);
+    BYTE* rgb = DecodeRgb24(file, NULL, 0, &w, &h);
     if (!rgb) {
         FatalError(StrFormat("Cannot decode JPEG: %s (%s)", file.c_str(), stbi_failure_reason()));
         return NULL;
@@ -60,19 +59,9 @@ static SowSurface* DecodeJpeg(const std::string& file, const BYTE* bytes, int si
     return surf;
 }
 
-SowSurface* LoadJpegToSurface(const std::string& file, int* outW, int* outH)
+// Frees rgb; false if it is null
+static bool Rgb24ToBgra(BYTE* rgb, std::vector<DWORD>& px, int w, int h)
 {
-    return DecodeJpeg(file, NULL, 0, outW, outH);
-}
-
-SowSurface* LoadJpegMemToSurface(const BYTE* bytes, int size, int* outW, int* outH)
-{
-    return DecodeJpeg("level picture", bytes, size, outW, outH);
-}
-
-bool DecodeJpegBgra(const BYTE* bytes, int size, std::vector<DWORD>& px, int& w, int& h)
-{
-    BYTE* rgb = DecodeRgb24("", bytes, size, &w, &h);
     if (!rgb) return false;
     px.resize((size_t)w * h);
     const BYTE* src = rgb;
@@ -82,17 +71,37 @@ bool DecodeJpegBgra(const BYTE* bytes, int size, std::vector<DWORD>& px, int& w,
     return true;
 }
 
+bool DecodeJpegBgra(const BYTE* bytes, int size, std::vector<DWORD>& px, int& w, int& h)
+{
+    BYTE* rgb = DecodeRgb24("", bytes, size, &w, &h);   // sets w, h: before the next call
+    return Rgb24ToBgra(rgb, px, w, h);
+}
+
 // ===========================================================================
 // LoadSrfToSurface – the original decoded the scrambled .srf JPEGs
 //  from Data\. NOT original: pictures come only from OpenSOWData
 //  as plain .jpg files (see ResolveDataPath).
 // ===========================================================================
+static bool FindSrf(const std::string& fileIn, std::string& file)
+{
+    file = ResolveDataPath(fileIn);
+    if (IsOpenJpeg(file) && FileExists(file)) return true;
+    FatalError("The data file could not be opened: " + file);
+    return false;
+}
+
 SowSurface* LoadSrfToSurface(const std::string& fileIn, int* outW, int* outH)
 {
-    std::string file = ResolveDataPath(fileIn);
-    if (!IsOpenJpeg(file) || !FileExists(file)) {
-        FatalError("The data file could not be opened: " + file);
-        return NULL;
-    }
-    return LoadJpegToSurface(file, outW, outH);
+    std::string file;
+    return FindSrf(fileIn, file) ? LoadJpegToSurface(file, outW, outH) : NULL;
+}
+
+bool LoadSrfBgra(const std::string& fileIn, std::vector<DWORD>& px, int& w, int& h)
+{
+    std::string file;
+    if (!FindSrf(fileIn, file)) return false;
+    BYTE* rgb = DecodeRgb24(file, NULL, 0, &w, &h);
+    if (Rgb24ToBgra(rgb, px, w, h)) return true;
+    FatalError(StrFormat("Cannot decode JPEG: %s (%s)", file.c_str(), stbi_failure_reason()));
+    return false;
 }

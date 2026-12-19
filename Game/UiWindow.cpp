@@ -2,12 +2,13 @@
 #include "UiWindow.h"
 #include "TextUi.h"
 #include "SowGlobals.h"
+#include <cmath>
 
 using namespace UiStyle;
 
 static const int kItemH = 22;                         // list box row
 
-// IntField being typed into (keyed by its value pointer)
+// IntField / FloatField being typed into (keyed by its value pointer)
 static const void* s_editKey = nullptr;
 static std::string s_editText, s_typed;
 static bool s_editSeen = false;
@@ -160,6 +161,20 @@ bool CUiWindow::Slider(const char* label, int& value, int minV, int maxV)
 
 bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int step)
 {
+    double v = value;
+    if (!NumberField(label, &value, v, minV, maxV, step, 0)) return false;
+    value = (int)v;
+    return true;
+}
+
+bool CUiWindow::FloatField(const char* label, double& value, double minV, double maxV, double step, int decimals)
+{
+    return NumberField(label, &value, value, minV, maxV, step, max(0, min(6, decimals)));
+}
+
+bool CUiWindow::NumberField(const char* label, const void* key, double& value, double minV, double maxV, double step, int decimals)
+{
+    const std::string valueText = StrFormat("%.*f", decimals, value);
     const RECT r = NextRect(0);
     if (!Visible(r)) return false;
     const int mid = (r.left + r.right) / 2, bw = RowH;
@@ -171,29 +186,29 @@ bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int 
     WidgetBox(plus, Hovered(plus), false);
     Gfx::Text("-", minus, Font, Text, DT_CENTER);
     Gfx::Text("+", plus, Font, Text, DT_CENTER);
-    int v = value;
+    double v = value;
 
     // keyboard: click the field, type, Enter / click away commits, Esc cancels
-    if (Clicked(field) && s_editKey != &value) {
-        s_editKey = &value;
-        s_editText = std::to_string(value);
+    if (Clicked(field) && s_editKey != key) {
+        s_editKey = key;
+        s_editText = valueText;
         s_typed.clear();
     }
-    bool editing = s_editKey == &value;
+    bool editing = s_editKey == key;
     if (editing) {
         s_editSeen = true;
         bool commit = g_mouse.clicked && !Hovered(field);
         for (char c : s_typed) {
             if (c >= '0' && c <= '9' && s_editText.size() < 11) s_editText += c;
             else if (c == '-' && s_editText.empty() && minV < 0) s_editText += c;
+            else if ((c == '.' || c == ',') && decimals && s_editText.find('.') == std::string::npos) s_editText += '.';
             else if (c == 8 && !s_editText.empty()) s_editText.pop_back();
             else if (c == '\r' || c == '\t') commit = true;
             else if (c == 0x1B) { s_editKey = nullptr; editing = false; break; }
         }
         s_typed.clear();
         if (editing && commit) {
-            const long long n = atoll(s_editText.c_str());
-            v = (int)max((long long)minV, min((long long)maxV, n));
+            v = atof(s_editText.c_str());
             s_editKey = nullptr;
             editing = false;
         }
@@ -202,20 +217,40 @@ bool CUiWindow::IntField(const char* label, int& value, int minV, int maxV, int 
     if (editing) {
         Gfx::Text((s_editText + "_").c_str(), field, Font, Accent, DT_CENTER);
     } else {
-        char buf[32];
-        snprintf(buf, sizeof buf, "%d", value);
-        Gfx::Text(buf, field, Font, Text, DT_CENTER);
+        Gfx::Text(valueText.c_str(), field, Font, Text, DT_CENTER);
     }
 
     // click: step (shift x10), wheel over the field: step
-    const int s = ShiftHeld() ? step * 10 : step;
+    const double s = ShiftHeld() ? step * 10 : step;
     if (Clicked(minus)) v -= s;
     if (Clicked(plus))  v += s;
     if (g_mouse.wheel && Hovered(field)) { v += g_mouse.wheel * s; m_wheelUsed = true; }
-    v = max(minV, min(maxV, v));
+    if (v == value && v >= minV && v <= maxV) return false;
+    const double scale = std::pow(10.0, decimals);     // no 0.15000001 after many steps
+    v = max(minV, min(maxV, std::round(v * scale) / scale));
     if (v == value) return false;
     value = v;
     return true;
+}
+
+bool CUiWindow::Color(const char* label, unsigned& color)
+{
+    const RECT r = NextRect(0);
+    if (Visible(r)) {
+        const int mid = (r.left + r.right) / 2;
+        const RECT box = { mid, r.top, r.right, r.bottom };
+        const COLORREF c = RGB((color >> 16) & 255, (color >> 8) & 255, color & 255);
+        Gfx::Text(label, RECT{ r.left, r.top, mid - 4, r.bottom }, Font, Dim, DT_LEFT | DT_END_ELLIPSIS);
+        TextUi_Box(box, c, m_openColor == &color ? Accent : Hovered(box) ? Text : Edge);
+        if (Clicked(box)) m_openColor = m_openColor == &color ? nullptr : &color;
+    }
+    if (m_openColor != &color) return false;
+    static const char* const kNames[3] = { "   Red", "   Green", "   Blue" };
+    bool changed = false;
+    for (int i = 0; i < 3; ++i) m_rgb[i] = (color >> (16 - 8 * i)) & 255;
+    for (int i = 0; i < 3; ++i) changed |= Slider(kNames[i], m_rgb[i], 0, 255);
+    if (changed) color = (unsigned)(m_rgb[0] << 16 | m_rgb[1] << 8 | m_rgb[2]);
+    return changed;
 }
 
 bool CUiWindow::Choice(const char* label, int& index, const std::vector<std::string>& items)

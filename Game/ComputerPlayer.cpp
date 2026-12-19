@@ -17,6 +17,7 @@
 #include "InGameUI.h"
 #include "LevelMap.h"
 #include "Aircraft.h"
+#include "NetSync.h"
 #include <math.h>
 #include <string.h>
 
@@ -282,7 +283,7 @@ static bool SentryFits(int cx, int cy, int w, int h, int player)
         for (int y = cy; y < cy + h; ++y) {
             const DWORD o = g_gridGround1[x * MAP_MAX + y];
             const bool unit = o >= 1 && o <= 3 * MAX_UNITS;
-            if (unit || BuildingAt(x, y) || g_Map.m_ground[x][y] != 0) return false;
+            if (unit || BuildingAt(x, y) || g_Map.m_ground[x][y] != 0 || g_Map.m_noBuild[x][y] != 0) return false;
         }
     return true;
 }
@@ -478,7 +479,7 @@ static bool CarryallTarget(int& tx, int& ty, int p)
     if (own.empty()) return false;
     auto freeCell = [](int x, int y) {
         if (x < 1 || y < 1 || x >= g_mapW - 1 || y >= g_mapH - 1) return false;
-        return !UnitCellBlocked(x, y) && g_Map.m_ground[x][y] == 0 && g_Map.m_b1[x][y] == 0 &&
+        return !UnitCellBlocked(x, y) && g_Map.m_ground[x][y] == 0 && g_Map.m_noLanding[x][y] == 0 &&
                g_gridGround1[x * MAP_MAX + y] == 0;
     };
     for (int attempt = 0; attempt < 8; ++attempt) {
@@ -504,6 +505,7 @@ static bool CarryallTarget(int& tx, int& ty, int p)
 static void LaunchAirStrike(int kind, int x, int y, int p)
 {
     LaunchAircraft(kind, x, y, p);
+    NetSync_NoteLaunch(kind, x, y, p);
 }
 
 // ===========================================================================

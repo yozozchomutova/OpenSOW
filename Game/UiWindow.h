@@ -20,7 +20,7 @@ namespace UiStyle
     const int Font = 17, RowH = 26, Pad = 8, TitleH = 30;
 }
 
-// Keyboard entry for IntField: feed typed chars, call NewFrame once per frame
+// Keyboard entry for IntField / FloatField: feed typed chars, call NewFrame once per frame
 bool UiWindow_Char(unsigned ch);                // true = a field took it
 void UiWindow_NewFrame();
 bool UiWindow_Typing();                         // a field has keyboard focus
@@ -55,7 +55,9 @@ protected:
     bool Button(const char* text, int w = 0, bool selected = false);
     bool Toggle(const char* label, bool& value);
     bool IntField(const char* label, int& value, int minV, int maxV, int step = 1);
+    bool FloatField(const char* label, double& value, double minV, double maxV, double step, int decimals);
     bool Slider(const char* label, int& value, int minV, int maxV);   // drag or wheel
+    bool Color(const char* label, unsigned& color);   // 0xRRGGBB, a click opens its sliders
     bool Choice(const char* label, int& index, const std::vector<std::string>& items);
     // drawIcon(index, box): optional icon left of each item; itemH 0 = default row height
     bool ListBox(int& selected, const std::vector<std::string>& items, int rows, int& scroll,
@@ -68,10 +70,15 @@ protected:
     RECT m_area = {};                           // content area this frame
 
 private:
+    // both fields; key = address of the value
+    bool NumberField(const char* label, const void* key, double& value, double minV, double maxV, double step, int decimals);
+
     std::string m_title;
     int  m_cursorY = 0, m_lastRight = 0, m_lastTop = 0, m_lastH = 0;
     int  m_scrollY = 0;
     bool m_sameLine = false;
     bool m_wheelUsed = false;
+    const void* m_openColor = nullptr;          // value of the color with its sliders shown
+    int  m_rgb[3] = {};
     const void* m_dragSlider = nullptr;         // value of the slider being dragged
 };

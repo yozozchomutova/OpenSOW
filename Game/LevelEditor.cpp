@@ -7,6 +7,7 @@
 #include "GameFrame.h"
 #include "SowGlobals.h"
 #include "Building.h"
+#include "ModLoader.h"
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -22,6 +23,7 @@ static const float kMinZoom = 0.02f, kMaxZoom = 4.f;
 static std::vector<std::unique_ptr<CLevelEditorWindow>> s_windows;
 static bool s_defaultsAdded = false;
 static int  s_active = 0;
+static int  s_tabScroll = 0;                          // first window shown in the list
 static EditorMapView s_view;
 static Gfx::Texture* s_mapTex;
 static bool s_fitPending = true;                      // fit the view once the map area is known
@@ -167,6 +169,30 @@ void LevelEditor_NewLevel()
     g_editorLevel = EditorLevel();
     g_editorLevel.revision = revision + 1;
     Gfx::FreeTexture(s_mapTex);
+    Mods_EditorLoad(nullptr);
+}
+
+void EditorResizeMap(EditorLevel& L, int tw, int th)
+{
+    if (tw == L.tilesW && th == L.tilesH) return;
+    std::vector<uint8_t> tiles((size_t)tw * th, 0);
+    for (int y = 0; y < min(th, L.tilesH); ++y)
+        for (int x = 0; x < min(tw, L.tilesW); ++x)
+            tiles[(size_t)y * tw + x] = L.tiles[(size_t)y * L.tilesW + x];
+    std::vector<uint8_t> overlay((size_t)tw * th * kEditorTilePx * kEditorTilePx, 0);
+    const int ow = tw * kEditorTilePx, oldW = L.OverlayW();
+    if (!L.overlay.empty())
+        for (int y = 0; y < min(th, L.tilesH) * kEditorTilePx; ++y)
+            for (int x = 0; x < min(tw, L.tilesW) * kEditorTilePx; ++x)
+                overlay[(size_t)y * ow + x] = L.overlay[(size_t)y * oldW + x];
+    for (size_t i = L.units.size(); i-- > 0;) {
+        const EditorFootprint f = EditorUnitFootprint(L.units[i].type);
+        if (L.units[i].tileX + f.w > tw || L.units[i].tileY + f.h > th) L.units.erase(L.units.begin() + i);
+    }
+    L.tilesW = tw;
+    L.tilesH = th;
+    L.tiles = std::move(tiles);
+    L.overlay = std::move(overlay);
 }
 
 bool LevelEditor_ImportMap(const char* path, std::string& error)
@@ -194,30 +220,11 @@ bool LevelEditor_ImportMap(const char* path, std::string& error)
         return false;
     }
 
-    // keep the tiles that still fit, drop units outside
     EditorLevel& L = g_editorLevel;
-    const int tw = (w + kEditorTilePx - 1) / kEditorTilePx, th = (h + kEditorTilePx - 1) / kEditorTilePx;
-    std::vector<uint8_t> tiles((size_t)tw * th, 0);
-    for (int y = 0; y < min(th, L.tilesH); ++y)
-        for (int x = 0; x < min(tw, L.tilesW); ++x)
-            tiles[(size_t)y * tw + x] = L.tiles[(size_t)y * L.tilesW + x];
-    std::vector<uint8_t> overlay((size_t)tw * th * kEditorTilePx * kEditorTilePx, 0);
-    const int ow = tw * kEditorTilePx, oldW = L.OverlayW();
-    for (int y = 0; y < min(th, L.tilesH) * kEditorTilePx; ++y)
-        for (int x = 0; x < min(tw, L.tilesW) * kEditorTilePx; ++x)
-            overlay[(size_t)y * ow + x] = L.overlay[(size_t)y * oldW + x];
-    for (size_t i = L.units.size(); i-- > 0;) {
-        const EditorFootprint f = EditorUnitFootprint(L.units[i].type);
-        if (L.units[i].tileX + f.w > tw || L.units[i].tileY + f.h > th) L.units.erase(L.units.begin() + i);
-    }
-
+    EditorResizeMap(L, (w + kEditorTilePx - 1) / kEditorTilePx, (h + kEditorTilePx - 1) / kEditorTilePx);
     L.mapJpg = std::move(bytes);
     L.imageW = w;
     L.imageH = h;
-    L.tilesW = tw;
-    L.tilesH = th;
-    L.tiles = std::move(tiles);
-    L.overlay = std::move(overlay);
     ++L.revision;
 
     Gfx::FreeTexture(s_mapTex);
@@ -229,6 +236,7 @@ bool LevelEditor_ImportMap(const char* path, std::string& error)
 void LevelEditor_LevelLoaded()
 {
     ++g_editorLevel.revision;
+    g_editorLevel.bakedTrees = GrowTrees(g_editorLevel.trees);   // saved levels are baked already
     Gfx::FreeTexture(s_mapTex);
     s_fitPending = true;
 }
@@ -248,11 +256,11 @@ static void EnsureMapTexture()
 // ---- frame ----
 static bool KeyDown(BYTE dik) { return (g_keys[dik] & 0x80) != 0; }
 
-static bool BarButton(const RECT& r, const char* text)
+static bool BarButton(const RECT& r, const char* text, int font = Font, DWORD color = Text)
 {
     const bool hover = TextUi_Hit(r, g_mouse.x, g_mouse.y);
     TextUi_Box(r, hover ? Hover : Widget, Edge);
-    Gfx::Text(text, r, Font, Text, DT_CENTER);
+    Gfx::Text(text, r, font, color, DT_CENTER);
     return hover && g_mouse.clicked;
 }
 
@@ -366,13 +374,30 @@ void LevelEditor_StateHandler()
     const int bw = 150, bh = kBarH - 12;
     const RECT backBtn   = TextUi_Rect(g_screenW - Pad - bw, 6, bw, bh);
     const RECT exportBtn = TextUi_Rect(backBtn.left - Pad - bw, 6, bw, bh);
-    const RECT importBtn = TextUi_Rect(exportBtn.left - Pad - bw, 6, bw, bh);
+    const int sw = 90, sh = bh - 8;                    // small button
+    const RECT edtBtn    = TextUi_Rect(exportBtn.left - Pad - sw, 10, sw, sh);
+    const RECT importBtn = TextUi_Rect(edtBtn.left - Pad - bw, 6, bw, bh);
     static const char kFilter[] = "OpenSOW level (*.sowlvl)\0*.sowlvl\0All files\0*.*\0";
-    std::string path, error;
-    if (BarButton(importBtn, "Import level") && LevelEditor_PickFile(false, kFilter, "sowlvl", path))
-        SetStatus(LevelEditor_LoadFile(path.c_str(), error) ? "Loaded " + path : "Import failed: " + error);
-    if (BarButton(exportBtn, "Export level") && LevelEditor_PickFile(true, kFilter, "sowlvl", path))
+    static const char kImportFilter[] = "Levels (*.sowlvl;*.edt;*.map;*.srf;*.tmi;*.til)\0*.sowlvl;*.edt;*.map;*.srf;*.tmi;*.til\0"
+                                        "OpenSOW level (*.sowlvl)\0*.sowlvl\0"
+                                        "Original level parts (*.edt;*.map;*.srf;*.tmi;*.til)\0*.edt;*.map;*.srf;*.tmi;*.til\0"
+                                        "All files\0*.*\0";
+    static const char kEdtFilter[] = "Original level (*.edt)\0*.edt\0";
+    std::string path, error, warning;
+    if (BarButton(importBtn, "Import level") && LevelEditor_PickFile(false, kImportFilter, "sowlvl", path)) {
+        const size_t dot = path.find_last_of('.');
+        const bool sowlvl = dot != std::string::npos && _stricmp(path.c_str() + dot, ".sowlvl") == 0;
+        std::string found;
+        if (sowlvl) SetStatus(LevelEditor_LoadFile(path.c_str(), error) ? "Loaded " + path : "Import failed: " + error);
+        else SetStatus(LevelEditor_ImportOriginal(path, error, found) ? "Imported " + found + ": " + path
+                                                                      : "Import failed: " + error);
+    }
+    if (BarButton(exportBtn, "Export .sowlvl") && LevelEditor_PickFile(true, kFilter, "sowlvl", path))
         SetStatus(LevelEditor_SaveFile(path.c_str(), error) ? "Saved " + path : "Export failed: " + error);
+    if (BarButton(edtBtn, "Export .edt", Font - 2, Dim) && LevelEditor_PickFile(true, kEdtFilter, "edt", path)) {
+        if (!LevelEditor_ExportOriginal(path, error, warning)) SetStatus("Export failed: " + error);
+        else SetStatus(warning.empty() ? "Saved .edt .map .tmi .til .srf: " + path : "Saved, but " + warning);
+    }
     const bool leave = BarButton(backBtn, "Back to menu");
     if (s_statusTicks > 0) {
         s_statusTicks -= max(0, g_ticks);
@@ -381,8 +406,16 @@ void LevelEditor_StateHandler()
     }
 
     TextUi_Box(tabs, Panel, Edge);
-    for (int i = 0; i < (int)s_windows.size(); ++i) {
-        const RECT r = TextUi_Rect(Pad, kBarH + Pad + i * (kTabH + 4), kTabsW - 2 * Pad, kTabH);
+    const int count = (int)s_windows.size(), rows = max(1, (g_screenH - kBarH - Pad) / (kTabH + 4));
+    if (g_mouse.wheel && TextUi_Hit(tabs, g_mouse.x, g_mouse.y)) s_tabScroll -= g_mouse.wheel;
+    s_tabScroll = max(0, min(count - rows, s_tabScroll));
+    if (count > rows) {                                // scroll bar
+        const int h = g_screenH - kBarH - 2, thumbH = h * rows / count;
+        const int y = kBarH + 1 + (h - thumbH) * s_tabScroll / (count - rows);
+        Gfx::Fill(RECT{ kTabsW - 5, y, kTabsW - 1, y + thumbH }, Gfx::Rgb(Dim));
+    }
+    for (int i = s_tabScroll; i < min(count, s_tabScroll + rows); ++i) {
+        const RECT r = TextUi_Rect(Pad, kBarH + Pad + (i - s_tabScroll) * (kTabH + 4), kTabsW - 2 * Pad, kTabH);
         const bool hover = TextUi_Hit(r, g_mouse.x, g_mouse.y);
         TextUi_Box(r, i == s_active ? Active : hover ? Hover : Widget, Edge);
         Gfx::Text(s_windows[i]->Title(), RECT{ r.left + Pad, r.top, r.right - 4, r.bottom },

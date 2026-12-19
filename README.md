@@ -105,11 +105,38 @@ Read [Contributing](#contributing)
 Will be supported soon.<br>
 Assets like Textures/Sounds/Levels can be already changed.
 
-API is library with set of functions, allowing you to modify game logic.
+API is library with set of functions, allowing you to modify game logic.<br>
+Every code mod inherits the `Mod` class from [Mod.h](Game/Mod.h). Start with [ExampleMod](Mods/ExampleMod) or [MeteorStorm](Mods/MeteorStorm).
+
+What a mod can do now (all of it is described in `Mod.h`):
+- run code every game tick and frame, draw text
+- add its own page to the level editor (`AddEditorPanel`)
+- let the player paint a mask over the map (`NewMask`, `MaskBrush`), see [NGE](Mods/NGE)
+- draw with its own shaders: masks on the ground (`DrawMask`) and the trees (`SetTreeShader`)
+- draw battlefield effects: lights on the ground, bloom, shockwaves, hot air, contact shadows, sprites like smoke (`DrawGround`, `DrawSky`, `DrawEffects`)
+- draw anything with a shader over the battlefield (`DrawQuad`) and play its own sounds (`NewSound`), see the weather in [NGE](Mods/NGE/Atmosphere.h)
+- add in-between frames to game sprites for smoother animation (`AddInbetweens`) and change building animation speed (`SetBuildingAnimSpeed`), see [SFGen](Mods/SFGen)
+- see what happens on the map: explosions, fires, buildings (`GetBlast`, `GetFire`, `GetBuilding`)
+- store its own data in `.sowlvl` levels (`OnEditorSave`, `OnEditorLoad`, `OnGameLoad`)
+
+### How to make a code mod
+You don't need to build the game. You need [CMake](https://cmake.org/download/) and a C++ compiler (Windows: Visual Studio with "Desktop development with C++").
+1. Copy the folder `Mods/ExampleMod` anywhere and rename it.
+2. Change `MOD_NAME` in `CMakeLists.txt`, and `ds_name` + `dll_name` in `dataset/dataset.json` (`dll_name` = `MOD_NAME` + `.dll`).
+3. Write your code. Your own sprites and sounds go into `dataset/` too, with the same folders as in `Stock_DS`.
+4. Build it straight into the game (close the game first):
+```
+cmake -S . -B build -DSOW_DATA="C:/path/to/OpenSOWData"
+cmake --build build --config Release
+```
+5. Start the game, click **MANAGE DS**, enable the mod (marked `[code]`) and launch. Problems are written to `OpenSOWData/clientLog.txt`.
+
+To share a mod, send its folder from `OpenSOWData`. A mod runs only on the system it was built for, so build it on Linux / macOS as well. Code mods have full access to the computer: enable only those you trust.
+
 | Feature | Progress |
 | - | - |
 | Mod management | 50% |
-| Lifecycle functions | 0% |
+| Lifecycle functions | 100% |
 | Unit functions | 0% |
 | Buildings functions | 0% |
 | Airforces functions | 0% |

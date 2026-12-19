@@ -49,7 +49,8 @@ void ConfirmLevel(uint32_t rev);
 bool PopStart(uint32_t& rev);
 
 // ---- in game ----
-struct OrderBatch { uint8_t player; std::vector<NetProto::Order> orders; };
+// Orders of one player, or (update not empty) a state update from the server
+struct OrderBatch { uint8_t player = 0; std::vector<NetProto::Order> orders; std::vector<uint8_t> update; };
 struct Cursor { uint32_t memberId; int x, y; };     // world pixels
 
 void SetInGame(bool on);            // set by the lobby when the level starts
@@ -63,6 +64,7 @@ bool PopOrders(OrderBatch& batch);  // in server order
 void SendCursor(int x, int y);
 const std::vector<Cursor>& Cursors();
 bool PopGameChat(ChatLine& line);   // chat received during the game
+void RequestSnapshot();              // full game state, answered with a snapshot
 bool PopSnapshot(std::vector<uint8_t>& data, uint32_t& tick);   // newest server game state
 
 } // namespace Net

@@ -1,5 +1,6 @@
 // GameFrame.cpp - the game window: init, tick, shutdown, display modes and input
 #include "GameFrame.h"
+#include "ModLoader.h"
 #include "Timer.h"
 #include "Input.h"
 #include "Ini.h"
@@ -14,6 +15,7 @@
 #include "KeyBindings.h"
 #include "JpegLoader.h"
 #include "Font.h"
+#include "NetGame.h"
 #include <vector>
 #include <initializer_list>
 
@@ -50,7 +52,17 @@ CGameFrame::CGameFrame()
     m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN | SDL_WINDOW_VULKAN);
     if (!m_window) m_window = SDL_CreateWindow("OpenSOW", 640, 480, SDL_WINDOW_HIDDEN);   // no Vulkan loader
     if (!m_window) { SowLog("SDL_CreateWindow failed: %s", SDL_GetError()); return; }
-    SDL_StartTextInput(m_window);                   // typed characters (save names, chat)
+    // [Display] Monitor from the launcher: 1-based display index, 0 = primary
+    const int monitor = IniGetInt(SowIniPath(), "Display", "Monitor", 0);
+    int count = 0;
+    if (SDL_DisplayID* ids = SDL_GetDisplays(&count)) {
+        if (monitor > 0 && monitor <= count) {
+            const SDL_DisplayID id = ids[monitor - 1];
+            SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED_DISPLAY(id), SDL_WINDOWPOS_CENTERED_DISPLAY(id));
+        }
+        SDL_free(ids);
+    }
+    SDL_StartTextInput(m_window);                  // typed characters (save names, chat)
     SetOsCursorHidden(true);
 }
 
@@ -148,6 +160,7 @@ void CGameFrame::Shutdown()
     m_shutDown = true;
     SetOsCursorHidden(false);
     SowLog("Shutdown");
+    Mods_Exit();
 
     Input_Reset();
     Gfx::Shutdown();
@@ -249,11 +262,7 @@ const DisplayRes g_resList[] = {
 };
 const int g_numRes = sizeof g_resList / sizeof g_resList[0];
 static const int kDefaultRes = 3;                    // 1920x1080
-int  g_displayMode = DM_WINDOWED;
 int  g_displayRes  = kDefaultRes;
-int  g_advancerIdleSec = ADVANCER_IDLE_MIN;
-int  g_uiLayout = UI_LAYOUT_ENGLISH;
-bool g_pauseWhenMinimized = true;
 
 const char* Display_ModeName(int mode)
 {
@@ -274,6 +283,7 @@ void Display_Load()
     g_advancerIdleSec = max((int)ADVANCER_IDLE_MIN, min((int)ADVANCER_IDLE_OFF, get("Game", "AdvancerIdleSec", ADVANCER_IDLE_MIN)));
     g_uiLayout = get("Game", "UILayout", UI_LAYOUT_ENGLISH) == UI_LAYOUT_CZECH ? UI_LAYOUT_CZECH : UI_LAYOUT_ENGLISH;
     g_pauseWhenMinimized = get("Game", "PauseWhenMinimized", 1) != 0;
+    g_zoomEnabled = get("Game", "ZoomEnabled", 1) != 0;
 }
 
 void Display_Save()
@@ -286,6 +296,7 @@ void Display_Save()
     put("Game", "AdvancerIdleSec", g_advancerIdleSec);
     put("Game", "UILayout", g_uiLayout);
     put("Game", "PauseWhenMinimized", g_pauseWhenMinimized ? 1 : 0);
+    put("Game", "ZoomEnabled", g_zoomEnabled ? 1 : 0);
 }
 
 // Largest rectangle with the game's aspect ratio, centred in a cw x ch client area
@@ -408,47 +419,26 @@ void CGameFrame::UpdateMouse()
 
 void CGameFrame::OnFocus(bool active)
 {
-    g_Sound.SetFocused(active || !g_pauseWhenMinimized);
+    g_Sound.SetFocused(active || !g_pauseWhenMinimized || NetGame_Active());
     if (!active) {
         Input_Reset();                               // keys released in the background
         SDL_SetWindowMouseGrab(m_window, false);
         return;
     }
     SDL_SetWindowMouseGrab(m_window, g_displayMode == DM_FULLSCREEN);
-    ResetTicks();
+    if (!NetGame_Active()) ResetTicks();             // multiplayer kept running
 }
 
 // ---------------------------------------------------------------------------
-// Game ticks: g_ticks = 1/60 s steps since the last frame
+// Game ticks: g_ticks = 1/60 s steps since the last frame (ResetTicks / StepTicks: SowGlobals.cpp)
 // ---------------------------------------------------------------------------
 
 static int s_pacedTicks = 1;                         // set by PaceFrame
-
-void ResetTicks()
-{
-    g_ticks = 1;
-    g_tickPhase = 0;
-    g_tickRing[0] = 0;                               // the first tick starts a second
-    g_clockSec = g_clockTick = g_clockTotal = 0;
-}
 
 void UpdateTicks()
 {
     g_dwStartTime = SowTimeUs();
     StepTicks(s_pacedTicks);                         // slots the pacer advanced (no drift)
-}
-
-void StepTicks(int n)
-{
-    g_ticks = n;
-    for (int t = 0; t < g_ticks && t < TICK_RING; ++t) {
-        g_tickRing[t] = g_tickPhase;
-        if (++g_tickPhase >= 60) g_tickPhase = 0;
-    }
-    if (g_gameState == 15) return;                   // pause stops the game clock
-    g_clockTick += g_ticks;
-    while (g_clockTick >= 60) { g_clockTick -= 60; ++g_clockSec; }
-    g_clockTotal += g_ticks;
 }
 
 // 60 Hz pacing. With vsync the display paces (one tick per shown frame);
@@ -545,9 +535,11 @@ bool CGameFrame::Tick()
     BeginMenuCanvas(GetGameState());
     UpdateMouse();
     RunStateHandler(GetGameState());
+    Mods_UpdateFrame();
 
     const int state = GetGameState();
     if (Gfx::Ready() && !Gfx::HasDraws()) Gfx::DrawSurface(g_pBackBuffer);   // CPU-drawn state
+    Mods_Draw();
     if (g_sprCursor[0] && IsAnyOf(state, { 7, 12, 13, 14, 17, 18, 19, 20, 21, 25, 26, 27, 28, 31 })) {
         static int animTicks;                        // 4 ticks per frame
         animTicks += max(0, g_ticks);

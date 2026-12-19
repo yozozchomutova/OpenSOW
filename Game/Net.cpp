@@ -14,6 +14,7 @@ using namespace NetProto;
 namespace Net {
 
 static const size_t kMaxChat = 100;             // kept chat lines
+static const size_t kMaxQueue = 2000;           // received orders + updates nobody reads (win / lose screen)
 
 static bool                  s_enetReady;
 static ENetHost*             s_enet;
@@ -120,6 +121,13 @@ void Disconnect()
     s_error.clear();
 }
 
+// Dropping the queue is safe: the desync check then asks for a snapshot
+static void Queue(OrderBatch&& b)
+{
+    if (s_orders.size() >= kMaxQueue) s_orders.clear();
+    s_orders.push_back(std::move(b));
+}
+
 static void OnPacket(const ENetPacket* pkt)
 {
     Reader r(pkt->data, pkt->dataLength);
@@ -164,7 +172,15 @@ static void OnPacket(const ENetPacket* pkt)
         b.player = r.U8();
         const int n = r.U8();
         for (int i = 0; i < n && r.ok; ++i) b.orders.push_back(ReadOrder(r));
-        if (r.ok && s_inGame) s_orders.push_back(std::move(b));
+        if (r.ok && s_inGame) Queue(std::move(b));
+        break;
+    }
+    case S_UPDATE: {
+        OrderBatch b;
+        size_t n = 0;
+        const uint8_t* data = r.Rest(n);
+        b.update.assign(data, data + n);
+        if (n && s_inGame) Queue(std::move(b));
         break;
     }
     case S_SNAPSHOT: {
@@ -344,6 +360,8 @@ void SetInGame(bool on)
     s_snapshot.clear();
     s_haveSnapshot = false;
 }
+
+void RequestSnapshot() { Send(Writer(C_RESYNC)); }
 
 bool PopSnapshot(std::vector<uint8_t>& data, uint32_t& tick)
 {

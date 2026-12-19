@@ -226,6 +226,32 @@ BYTE* ReadOpenSprite(std::string name, DWORD* outSize)
     return LoadFrameFolder("Sprites", dir, ext == "ps6", outSize);
 }
 
+BYTE* ReadPngFrame(const std::string& path)
+{
+    std::vector<DWORD> px;
+    std::vector<BYTE> frame;
+    int w = 0, h = 0;
+    if (!DecodePng(path, px, w, h) || w > 4096 || h > 4096) return NULL;
+    int x0 = w, y0 = h, x1 = 0, y1 = 0;                // without the empty border
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (px[(size_t)y * w + x] >> 31) {
+                x0 = (std::min)(x0, x);  x1 = (std::max)(x1, x + 1);
+                y0 = (std::min)(y0, y);  y1 = y + 1;
+            }
+    if (x1 <= x0) { x0 = y0 = 0; x1 = y1 = 1; }
+    const int cw = x1 - x0, ch = y1 - y0;
+    std::vector<DWORD> cut((size_t)cw * ch);
+    for (int y = 0; y < ch; ++y)
+        std::copy_n(&px[(size_t)(y0 + y) * w + x0], cw, &cut[(size_t)y * cw]);
+    const short hdr[8] = { (short)cw, (short)ch, (short)(w / 2 - x0), (short)(h / 2 - y0),
+                           (short)w, (short)h, (short)(w / 2), (short)(h / 2) };
+    BuildFrame(hdr, cut, cw, ch, true, frame);
+    BYTE* p = (BYTE*)malloc(frame.size());
+    if (p) memcpy(p, frame.data(), frame.size());
+    return p;
+}
+
 BYTE* ReadOpenTsp(std::string name, DWORD* outSize)
 {
     if (!StartsWithNoCase(name, "sprites2/")) return NULL;

@@ -13,6 +13,7 @@
 #include "Sound.h"
 #include "CoreInit.h"
 #include "LoadMission.h"
+#include "SpritePack.h"
 
 CBuilding* g_buildings[MAX_PLAYERS][MAX_BUILDINGS];
 int        g_buildingCount[MAX_PLAYERS];
@@ -29,7 +30,7 @@ struct BuildingDef
     bool animShadow;
     int maxHp, v78;
 };
-static const BuildingDef kDefs[] = {
+static BuildingDef kDefs[] = {
 //    type kind w  h  offX  offY   frame ranges per state            delay shadow  maxHp  +0x78
     {  25,  9, 1, 1, 0x10, 0x16, { 0, 1, 2, 3, 4, 5, 5, 6 },          6, false,   900, 0x48 },  // sentry01
     {  26, 10, 1, 1, 0x10, 0x14, { 0, 1, 2, 3, 4, 5, 5, 6 },          6, false,  1250, 0x48 },  // sentry02
@@ -47,11 +48,19 @@ static const BuildingDef kDefs[] = {
     { 108,  4, 4, 3, 0x40, 0x2B, { 0, 1, 2, 3, 11, 12, 13, 14 },      4, false, 13536, 0x90 },  // walker factory
 };
 
-static const BuildingDef* FindDef(int type)
+static BuildingDef* FindDef(int type)
 {
-    for (const BuildingDef& d : kDefs)
+    for (BuildingDef& d : kDefs)
         if (d.type == type) return &d;
     return NULL;
+}
+
+bool SetBuildingAnimDelay(int type, int ticks)
+{
+    BuildingDef* d = FindDef(type);
+    if (!d || ticks < 1) return false;
+    d->animDelay = ticks;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,6 +298,7 @@ bool CBuilding::EngineerUpgrade()
     m_upgradeProgress += (m_player == 0) ? g_70D728 : (m_player == 1) ? g_70D72C : 0;
     const int line = m_144 < 5 ? m_144 : 4;
     if (m_upgradeProgress < m_productionTarget[line]) return false;   // +0x168 + line * 0x28
+    if (g_remoteSim) { m_upgradeProgress = m_productionTarget[line]; return false; }   // the server adds the line
     ++m_144;
     m_upgradeProgress = 0;
     // on the owner's bar
@@ -343,6 +353,7 @@ static bool ProduceTick(CBuilding* b, int slot, int phase)
     if (b->m_productionProgress[slot] < b->m_productionTarget[slot]) return false;
     b->m_productionProgress[slot] = b->m_productionTarget[slot];
     if (product >= 0x1E && product <= 0x22) {
+        if (g_remoteSim) return false;                 // comes from the server
         g_panel[b->m_player].AddSpecial(product);
         b->m_productionProgress[slot] = 0;
         return false;
@@ -353,9 +364,23 @@ static bool ProduceTick(CBuilding* b, int slot, int phase)
 
 static int RandN(int n) { return n > 0 ? rand() % n : 0; }
 
+void SpawnTeleportFlash(int cx, int cy)
+{
+    for (int i = 0; i < 5; ++i) {
+        CEffect* e = new CEffect;                       // walker_teleport 0..0x0F, delay 3, added
+        const int y = cy * MAP_CELL + RandN(0x38) - 0x0C;
+        e->Init(cx * MAP_CELL + RandN(0x1E) + 1, y, 3, g_spr_walker_teleport, 0, 0x10, 1, true);
+        const int skip = RandN(3);                      // the first 0..2 frames dropped
+        if (skip > 0 && (int)e->m_frames.size() > skip)
+            e->m_frames.erase(e->m_frames.begin(), e->m_frames.begin() + skip);
+        e->m_type = 6;
+        AddEffect(e);
+    }
+}
+
 static bool TryReleaseProduct(CBuilding* building, int product)
 {
-    if (!building || product <= 0 || product > 46) return false;
+    if (!building || product <= 0 || product > 46 || g_remoteSim) return false;   // client: units come from the server
     if (product >= 30 && product <= 34) {
         if (building->m_player < 0 || building->m_player >= MAX_PLAYERS) return false;
         g_panel[building->m_player].AddSpecial(product); // (air-factory rewards)
@@ -392,17 +417,7 @@ static bool TryReleaseProduct(CBuilding* building, int product)
     else if (cellFree(2, ex, ey)) beyond = -2;                         // C, then 2 above
     else return false;
     ++g_playerStats[building->m_player][3];             // p * 0x80 + 0x0C
-    if (building->m_type == 0x6C)                       // the teleport flash
-        for (int i = 0; i < 5; ++i) {
-            CEffect* e = new CEffect;                   // walker_teleport 0..0x0F, delay 3, added
-            const int y = ay * MAP_CELL + RandN(0x38) - 0x0C;
-            e->Init(ax * MAP_CELL + RandN(0x1E) + 1, y, 3, g_spr_walker_teleport, 0, 0x10, 1, true);
-            const int skip = RandN(3);                  // the first 0..2 frames dropped
-            if (skip > 0 && (int)e->m_frames.size() > skip)
-                e->m_frames.erase(e->m_frames.begin(), e->m_frames.begin() + skip);
-            e->m_type = 6;
-            AddEffect(e);
-        }
+    if (building->m_type == 0x6C) SpawnTeleportFlash(ax, ay);
     CMobileUnit* unit = CreateUnitObject(ax, ay, building->m_player, unitType);
     if (!unit) return false;                             // unsupported product or no free unit slot
     unit->OrderDriveOut(ex * MAP_CELL + MAP_CELL / 2, ey * MAP_CELL + MAP_CELL / 2);
@@ -536,9 +551,11 @@ bool CBuilding::SequenceStep()
         if (sentry) {
             SplashDamage(x, y, 0x32, m_player, 0);
             e->Init(x, y, 2, g_spr_e_turret, 0, 0x2D, 1, true);
+            e->m_blast = BLAST_BIG;
         } else {
             SplashDamage(x, y, Random(15) <= 5 ? 0x50 : 0x32, m_player, 0);
             e->Init(x, y, 2, g_spr_e_bubg, 0, 0x53, 1, true);
+            e->m_blast = BLAST_HUGE;
         }
         e->m_type = 6;
         AddEffect(e);
@@ -565,6 +582,8 @@ bool CBuilding::IsAnimated() const
 // ===========================================================================
 bool CBuilding::Update()
 {
+    const bool keep = g_remoteSim && !m_netKill && !m_destroyed;       // only the server destroys
+    if (keep && m_hp < 1) m_hp = 1;
     // blink counter, once per tick (+0x14C flashing is not reconstructed)
     for (int t = 0; t < g_ticks; ++t) {
         if (--m_blinkTimer <= 0) {
@@ -642,7 +661,7 @@ bool CBuilding::Update()
             state = 5;
         } else {
             state = (m_hp <= m_maxHp / 2) ? 4 : 3;
-            if (m_hp <= 0) {
+            if (m_hp <= 0 && !keep) {
                 Destroy();                              // one-shot death path
                 state = 5;
             }
@@ -679,18 +698,28 @@ bool CBuilding::Update()
 //    7 (types 101, 104..107)      frame 1 at y + 16
 //    3 / 6 (sentries 25..29)      frame 0 at y   (their sentry0?.sha are empty)
 // ===========================================================================
+int CBuilding::FrameIndex() const
+{
+    if (m_state < 0 || m_state > 7) return -1;
+    const int first = m_range[m_state], end = m_range[m_state + 1], f = first + m_anim;
+    return first > end - 1 || f >= 30 ? -1 : f;        // empty range: nothing to draw
+}
+
+SowFrame CBuilding::Frame() const
+{
+    const int f = FrameIndex();
+    if (f < 0) return NULL;
+    const bool blue = IsAnimated() ? m_player == 0 : m_player != 1;
+    return (blue ? g_buildBlue : g_buildGreen)[m_kind][f];
+}
+
 void CBuilding::Draw(WORD* bits, int pitch)
 {
-    if (m_state < 0 || m_state > 7) return;
-    int first = m_range[m_state], end = m_range[m_state + 1];
-    if (first > end - 1) return;                       // empty range: nothing to draw
-    int f = first + m_anim;
-    if (f < 0 || f >= 30) return;
+    const int f = FrameIndex();
+    if (f < 0) return;
 
     int x = m_cx * MAP_CELL + m_offX;                  // map object +0x04 / +0x08
     int y = m_cy * MAP_CELL + m_offY;
-    bool animated = IsAnimated();
-    bool blue = animated ? (m_player == 0) : (m_player != 1);
 
     {
         extern int g_gameMode;                         // (Script.cpp)
@@ -703,11 +732,16 @@ void CBuilding::Draw(WORD* bits, int pitch)
 
     DrawSpriteShadow(x, y, g_buildShadow[m_kind][f], bits, pitch, false);
     StampShadowTile(x, y, g_buildShadow[m_kind][f]);
-    SowFrame frame = blue ? g_buildBlue[m_kind][f] : g_buildGreen[m_kind][f];
+    SowFrame frame = Frame();
+    if (IsAnimated()) {                                // in-between frames of mods
+        const SowFrame* frames = (m_player == 0 ? g_buildBlue : g_buildGreen)[m_kind];
+        const int next = f + 1 < m_range[m_state + 1] ? f + 1 : m_range[m_state];
+        if (next < 30) frame = FrameBefore(frame, frames[next], m_animDelay - m_animTimer, m_animDelay);
+    }
     DrawSprite(x, y, false, frame, bits, pitch);
     if (m_hitBlinkOn && m_hitBlinkPhase)               // the frame again
         DrawSpriteHalfAdd(x, y, frame, bits, pitch);
-    StampDepthTile(x, y, g_buildMask[m_kind][f]);
+    StampDepthTile(x, y, g_buildMask[m_kind][f], true);
 }
 
 // ===========================================================================
@@ -719,11 +753,24 @@ CBuilding* CreateBuilding(int cx, int cy, int player, int type, bool instant)
     int slot = 0;
     while (slot < g_buildingCount[player] && g_buildings[player][slot]) ++slot;
     if (slot >= MAX_BUILDINGS) return NULL;
+    return CreateBuildingAt(slot, cx, cy, player, type, instant);
+}
 
+void RemoveBuilding(int player, int slot)
+{
+    delete g_buildings[player][slot];
+    g_buildings[player][slot] = NULL;
+    RebuildBlockMap();
+}
+
+CBuilding* CreateBuildingAt(int slot, int cx, int cy, int player, int type, bool instant)
+{
+    static unsigned s_serial;
     CBuilding* b = new CBuilding;                      // operator new(0x3A0)
     if (!b->Init(cx, cy, player, type)) { delete b; return NULL; }
+    b->m_serial = ++s_serial;
     g_buildings[player][slot] = b;
-    if (slot == g_buildingCount[player]) g_buildingCount[player]++;
+    if (slot >= g_buildingCount[player]) g_buildingCount[player] = slot + 1;
 
     if (instant) {
         b->CompleteConstruction();
@@ -764,7 +811,7 @@ CBuilding* RenewBuilding(int player, int index)
     int owner = -1, best = 0;
     for (int q = 0; q < 3; ++q)
         if (old->m_damageBy[q] > best && q != player) { best = old->m_damageBy[q]; owner = q; }
-    if (owner < 0) owner = 1;
+    if (owner < 0) owner = player == 2 ? 2 : 1;        // neutral stays neutral (meteors of code mods)
     delete old;
     g_buildings[player][index] = NULL;
     while (g_buildingCount[player] > 0 && !g_buildings[player][g_buildingCount[player] - 1])
@@ -810,14 +857,12 @@ void UpdateBuildings(int p)
         for (int i = 0; i < g_buildingCount[p]; ++i) {
             CBuilding* b = g_buildings[p][i];
             if (b && !b->Update()) {
+                if (g_remoteSim) continue;             // the server removes or renews it
                 // sentries, the HQ and the mode go
                 // the other buildings come back
                 const bool sentry = b->m_type >= 25 && b->m_type <= 29;
-                if (sentry || b->m_type == 100 || g_71CEFB) {
-                    delete b;
-                    g_buildings[p][i] = NULL;
-                    RebuildBlockMap();
-                } else
+                if (sentry || b->m_type == 100 || g_71CEFB) RemoveBuilding(p, i);
+                else
                     RenewBuilding(p, i);
             }
         }
@@ -856,6 +901,7 @@ extern BYTE g_70D710;
 extern int  g_lastLevel;
 void RespawnAdvancers()
 {
+    if (g_remoteSim) return;                           // the server sends them
     for (int p = 0; p <= 1; ++p) {
         if ((p == 0 ? g_70D71C : g_70D720) != 0) continue;
         if (p == 0 && g_prevSelection != -1 && g_prevSelection != 0x18 && g_prevSelection != 0x19) continue;
@@ -863,7 +909,10 @@ void RespawnAdvancers()
         if (p == 0 && !g_70D710 && g_lastLevel == 7) continue;
         for (int i = 0; i < g_buildingCount[p]; ++i) {
             CBuilding* b = GetBuilding(p, i);
-            if (!b || b->m_type != 100 || UnitById(b->m_advancer)) continue;
+            if (!b || b->m_type != 100) continue;
+            if (UnitById(b->m_advancer)) { b->m_advancerWait = ADVANCER_SPAWN_TICKS; continue; }
+            if ((b->m_advancerWait -= g_ticks) > 0) continue;
+            b->m_advancerWait = ADVANCER_SPAWN_TICKS;
             const int cx = b->m_cx + 1, cy = b->m_cy + 1;
             CMobileUnit* u = CreateUnitObject(cx, cy, p, 0x28);
             AddGameEvent(9, cx * 32, cy * 32, p);                  // "PVT znicen"

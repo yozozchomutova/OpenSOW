@@ -87,6 +87,9 @@
     <ClCompile Include="Game\NetworkLobby.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Game\NetSync.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Game\NetGame.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -97,6 +100,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClInclude Include="Game\Net.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\NetSync.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\NetGame.h">
@@ -132,6 +138,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\Datasets.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\ModLoader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\GameFrame.cpp">
@@ -183,6 +192,15 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\LevelEditorWindows.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\MapMask.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\MapObjects.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Game\LevelEditorMask.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Game\UiWindow.cpp">
@@ -292,6 +310,12 @@
     <ClInclude Include="Game\Datasets.h">
       <Filter>Source Files</Filter>
     </ClInclude>
+    <ClInclude Include="Game\Mod.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\ModLoader.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="Game\GameFrame.h">
       <Filter>Source Files</Filter>
     </ClInclude>
@@ -341,6 +365,12 @@
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\LevelEditor.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\MapMask.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Game\MapObjects.h">
       <Filter>Source Files</Filter>
     </ClInclude>
     <ClInclude Include="Game\UiWindow.h">
@@ -459,6 +489,51 @@
     <None Include="Game\LauncherBcg.inc">
       <Filter>Resource Files</Filter>
     </None>
+    <None Include="Game\Grass_Tree01.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Grass_Tree02.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Grass_Tree03.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Grass_Tree04.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Mud_Tree01.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Mud_Tree02.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Mud_Tree03.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Desert_Cactus1.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Desert_Cactus2.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Desert_Cactus3.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Desert_Cactus4.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Arctic_Tree01.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Arctic_Tree02.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Arctic_Tree03.inc">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="Game\Arctic_Tree04.inc">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="Game\ArialTtf.inc">
       <Filter>Resource Files</Filter>
     </None>
@@ -466,6 +541,27 @@
       <Filter>Shaders</Filter>
     </None>
     <None Include="Game\Shaders\sprite.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\sprite_inst.vert">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\light.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\shock.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\haze.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\light_map.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\blur.frag">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="Game\Shaders\post.frag">
       <Filter>Shaders</Filter>
     </None>
     <None Include="Game\Shaders\compile_shaders.py">

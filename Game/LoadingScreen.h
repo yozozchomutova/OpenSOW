@@ -9,6 +9,7 @@ enum { UNIT_KINDS = 25, CH_KINDS = 6, BOOM_KINDS = 17, FIRE_KINDS = 9, BUILD_KIN
 
 extern SowFrame g_unitBlue [UNIT_KINDS][150];          // Units\<n>_blue
 extern SowFrame g_unitGreen[UNIT_KINDS][150];          // Units\<n>_gren
+extern SowFrame g_unitShadow[UNIT_KINDS][150];         // _blue.sha (if present)
 extern SowFrame g_chBlue   [CH_KINDS][200];            // Units\ch?_blue
 extern SowFrame g_chGreen  [CH_KINDS][200];            // Units\ch?_gren
 extern SowFrame g_chBlueSmoke [CH_KINDS][40];          // _bluesmoke (if present)

@@ -17,6 +17,8 @@
 
 enum { MAX_PLAYERS = 3, MAX_BUILDINGS = 2000 };
 
+enum { ADVANCER_SPAWN_TICKS = 30 };                    // NOT original: advancer (re)spawn delay, 0.5 s
+
 class CBuilding                                        // 0x3A0 bytes in the original
 {
 public:
@@ -58,6 +60,8 @@ public:
     // map object: shadow, sprite, depth mask
     void Draw(WORD* bits, int pitch);
 
+    int  FrameIndex() const;                           // shown now, -1 = nothing
+    SowFrame Frame() const;                            // NULL = nothing
     int  FrameStart() const { return (m_state >= 0 && m_state <= 7) ? m_range[m_state] : 0; }
     bool IsAnimated() const;
 
@@ -112,6 +116,9 @@ public:
     int   m_productionUpgrades[5];                      // original record +0x20 upgrades done (max +0x24 = param)
     int   m_productionReady[5];                         // original record +0x18 finished; then ticks waiting for the exit
     int   m_productionClock[5];                         // tick phase for the 60-step production rate table
+    int   m_advancerWait = ADVANCER_SPAWN_TICKS;        // NOT original: HQ, ticks until the next advancer
+    unsigned m_serial = 0;                              // unique, slots are reused
+    bool  m_netKill = false;                            // multiplayer client: the server says it fell
 };
 
 extern CBuilding* g_buildings[MAX_PLAYERS][MAX_BUILDINGS];
@@ -121,6 +128,10 @@ extern int        g_buildingCount[MAX_PLAYERS];
 // player's list (or a new one, at most MAX_BUILDINGS). instant (1 from the mission script)
 // finishes the construction at once; a neutral building then has half its hit points.
 CBuilding* CreateBuilding(int cx, int cy, int player, int type, bool instant);
+CBuilding* CreateBuildingAt(int slot, int cx, int cy, int player, int type, bool instant);
+void RemoveBuilding(int player, int slot);
+void SpawnTeleportFlash(int cx, int cy);               // a unit appears in the walker factory
+bool SetBuildingAnimDelay(int type, int ticks);        // ticks per frame, for new and loaded buildings
 // building `index` of `player`, NULL if out of range or empty
 CBuilding* GetBuilding(int player, int index);
 // Renew(player, index, owner id): the destroyed building comes back under

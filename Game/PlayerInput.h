@@ -50,3 +50,5 @@ class CBuilding;
 const CBuilding* HoveredBuilding();
 // the object lists were rebuilt (multiplayer snapshot): drop held object pointers
 void PlayerInput_ForgetObjects();
+// drops the planned and running turret chains (new level)
+void PlayerInput_ResetChains();

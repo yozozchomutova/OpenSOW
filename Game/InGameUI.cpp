@@ -62,22 +62,22 @@ static void DrawScreen(int x, int y, SowFrame f, WORD* bits, int pitch)
 static void SetRect4(CSowButton& b, int l, int t, int r, int bt) { SetRect(&b.m_rc, l, t, r, bt); }
 
 // ===========================================================================
-//  The event bar (CEventBar, one per player): banners from
-//  "extras\chinese_actionsit" at the bottom-left of the screen.
+//  The event bar (CEventBar, one per player): text banners
+//  at the bottom-left of the screen.
 //    +0x04 / +0x08  map position of the last event (jumped to
 //                   while a banner is shown: Space / NumPad 0)
 //    +0x0C          CArray of 0x1C-byte entries {+4 text, +8 x, +0C y,
 //                   +10 timer, +14 pending scroll, +18 frame}
 // Add(type, x, y, player): every banner already shown gets 20 px
 //    more to scroll down; the new one starts left of the screen by the width of
-//    its text in font_msg2 (spacing -2) - behind the previous one
+//    its text - behind the previous one
 //    if any (x + previous x - 50) - at y -42 (from the bottom), timer 480.
 //    The local player hears the speech.
 // Update (local player, from the mouse handler) per
 //    entry and tick: x < 10 slides right 3 px a tick (up to 10); then the timer
 //    runs down (gone at 0) and the pending scroll moves it down at 30 px/s
 // (row 30); gone once it is below the screen edge.
-// Draw: last to first, the frame top-left at (x, H + y).
+// Draw: last to first, the text top-left at (x, H + y).
 // ===========================================================================
 struct EventDef { int frame; const char* text; const char* speech; };
 static const EventDef kEvents[25] = {          // texts:.. (cp1250)
@@ -116,6 +116,15 @@ struct CEventBar
 };
 static CEventBar s_eventBar[MAX_PLAYERS];
 
+static SowFont* EventFont() { return TextUi_Font(17, false); }
+
+static const char* EventText(int frame)
+{
+    for (const EventDef& d : kEvents)
+        if (d.text && d.frame == frame) return d.text;
+    return NULL;
+}
+
 int SpeedStep(int speed, int phase);                   // Aircraft.cpp: [speed * 60 + phase]
 
 void AddGameEvent(int type, int x, int y, int player)
@@ -129,7 +138,7 @@ void AddGameEvent(int type, int x, int y, int player)
     SowLog("Event %d (player %d, %d,%d): %s", type, player, x, y, d.text);
     for (size_t i = 0; i < bar.e.size(); ++i) bar.e[i].pending += 20;
     EventEntry n;
-    n.x = 10 - SpriteTextWidth(d.text, -2, FONT_MSG2);
+    n.x = 10 - Font_TextSize(EventFont(), d.text).cx;
     if (!bar.e.empty()) n.x += bar.e[0].x - 0x32;
     n.y = -42;  n.timer = 480;  n.pending = 0;  n.frame = d.frame;
     // NOT original: only the local player's bar is updated / drawn, so the
@@ -174,11 +183,15 @@ static void UpdateEventBar(int player)
 static void DrawEventBar(int player)
 {
     const std::vector<EventEntry>& v = s_eventBar[player].e;
-    if (v.empty()) return;
-    //ScreenLock sc;  TODO  SPRITE_SET(chinese_actionsit, "extras/chinese_actionsit", 30)
-    //for (int i = (int)v.size() - 1; i >= 0; --i)
-        //if (v[i].frame >= 0 && v[i].frame < 30)
-            //DrawScreen(v[i].x, v[i].y + g_screenH, g_spr_chinese_actionsit[v[i].frame], sc.bits, sc.pitch);
+    for (int i = (int)v.size() - 1; i >= 0; --i) {
+        const char* text = EventText(v[i].frame);
+        if (!text) continue;
+        // yellow with a dark lower-right and a light upper-left edge
+        const int x = v[i].x, y = v[i].y + g_screenH;
+        Gfx::TextAt(x + 1, y + 1, text, EventFont(), Gfx::Rgba(0, 0, 0));
+        Gfx::TextAt(x - 1, y - 1, text, EventFont(), Gfx::Rgb(RGB(200, 200, 200), 0.5f));
+        Gfx::TextAt(x, y, text, EventFont(), Gfx::Rgba(255, 228, 0));
+    }
 }
 
 // ===========================================================================
@@ -216,46 +229,46 @@ static int Sans15Width(const std::string& s) { return Font_TextSize(Sans15(), s.
 extern int  g_70D70C, g_70D718, g_70D714;              // Script.cpp: timer on, minutes, seconds
 extern BYTE g_70D710;                                  // time limit ran out
 
-// "/s <id>": blue unit at the cursor cell if free
-static bool CheatSpawn(int type)
+// "s <id>": unit at a world point if the cell is free
+static bool CheatSpawn(int type, int player, int x, int y)
 {
     if (!((type >= 1 && type <= 15) || (type >= 40 && type <= 46))) return false;
-    const int cx = MouseWorldX() >> 5, cy = MouseWorldY() >> 5;
+    const int cx = x >> 5, cy = y >> 5;
     if ((unsigned)cx >= (unsigned)g_mapW || (unsigned)cy >= (unsigned)g_mapH) return false;
     const int i = cx * MAP_MAX + cy;
     if (g_gridGround1[i] || g_gridGround2[i]) return false;
-    return CreateUnitObject(cx, cy, 0, type) != NULL;
+    return CreateUnitObject(cx, cy, player, type) != NULL;
 }
 
-// "/b <id>": finished blue building at the cursor cell if its footprint is free
-static bool CheatBuild(int type)
+// "b <id>": finished building at a world point if its footprint is free
+static bool CheatBuild(int type, int player, int wx, int wy)
 {
     CBuilding probe;
-    const int cx = MouseWorldX() >> 5, cy = MouseWorldY() >> 5;
-    if (!probe.Init(cx, cy, 0, type)) return false;
+    const int cx = wx >> 5, cy = wy >> 5;
+    if (!probe.Init(cx, cy, player, type)) return false;
     if (cx < 0 || cy < 0 || cx + probe.m_w >= g_mapW || cy + probe.m_h >= g_mapH) return false;
     for (int x = cx; x < cx + probe.m_w; ++x)
         for (int y = cy; y < cy + probe.m_h; ++y) {
             if (!probe.Covers(x, y)) continue;
             const DWORD o = g_gridGround1[x * MAP_MAX + y];
-            if ((o >= 1 && o <= 3 * MAX_UNITS) || g_Map.m_ground[x][y] != 0) return false;
+            if ((o >= 1 && o <= 3 * MAX_UNITS) || g_Map.m_ground[x][y] != 0 || g_Map.m_noBuild[x][y] != 0) return false;
             for (int p = 0; p < MAX_PLAYERS; ++p)
                 for (int i = 0; i < g_buildingCount[p]; ++i) {
                     const CBuilding* b = g_buildings[p][i];
                     if (b && !b->m_destroyed && b->Covers(x, y)) return false;
                 }
         }
-    if (!CreateBuilding(cx, cy, 0, type, true)) return false;
+    if (!CreateBuilding(cx, cy, player, type, true)) return false;
     g_Map.m_dirty = 1;
     return true;
 }
 
-// Single-player cheats typed as a chat line: "/cmd <value>"
-static bool ChatCheat(const std::string& text, int me)
+// Cheats: "cmd <value>" (single-player chat, server console)
+bool RunCheat(const std::string& text, int me, int x, int y)
 {
     char cmd[16] = {};
     int v = 1;
-    if (sscanf(text.c_str(), "/%15s %d", cmd, &v) < 1 || v < 0) return false;
+    if (sscanf(text.c_str(), "%15s %d", cmd, &v) < 1 || v < 0) return false;
     const std::string c(cmd);
     if (c == "gm") { g_credits[me] += v; return true; }
     if (c == "gr") { g_research[me] += v; return true; }
@@ -264,12 +277,12 @@ static bool ChatCheat(const std::string& text, int me)
     for (int i = 0; i < 5; ++i)
         if (c == kAir[i].s) {
             g_Sound.Play(SND_CHEAT_AIR);
-            for (int n = 0; n < v; ++n) g_panel[me].AddSpecial(kAir[i].id);
+            for (int n = 0; n < v && n < 1000; ++n) g_panel[me].AddSpecial(kAir[i].id);
             return true;
         }
     if (c == "gom") { if (g_70D70C && !g_70D710) g_70D718 += v; return true; }
-    if (c == "s") return CheatSpawn(v);
-    if (c == "b") return CheatBuild(v);
+    if (c == "s") return CheatSpawn(v, me, x, y);
+    if (c == "b") return CheatBuild(v, me, x, y);
     if (c == "fps") { s_drawFps = true; return true; }
     return false;
 }
@@ -282,7 +295,8 @@ void InGameChar(UINT ch)
     if (ch == '\r') {
         if (g_prevSelection == -1 && !NetGame_Active()) {   // single player
             const int me = g_curProfile;
-            if (me >= 0 && me < MAX_PLAYERS && ChatCheat(s_chatInput, me)) s_chatInput.clear();
+            if (me >= 0 && me < MAX_PLAYERS && s_chatInput[0] == '/' &&
+                RunCheat(s_chatInput.substr(1), me, MouseWorldX(), MouseWorldY())) s_chatInput.clear();
         }
         s_chatCommit = true;
         return;
@@ -394,8 +408,22 @@ static void DrawTooltip(int hover)
 //                 flag 0..4 is set (+ p*0xC68): event 7, once
 //  Wind power (0x6B) is not part of it: see UpdatePower.
 // ===========================================================================
+void SetEconomy(int player, int credits, int research)
+{
+    const int oldCredits = g_credits[player], oldResearch = g_research[player];
+    g_credits[player] = credits;
+    g_research[player] = research;
+    if (oldResearch < 500 && research >= 500) AddGameEvent(8, -1, -1, player);
+    for (int k = 0; k < 5; ++k)
+        if (oldCredits < kSentryCost[k] && credits >= kSentryCost[k] && g_panel[player].m_flags[k]) {
+            AddGameEvent(7, -1, -1, player);
+            break;
+        }
+}
+
 void EconomyStep()
 {
+    if (g_remoteSim) return;                           // the server sends the totals
     {
         for (int p = 0; p < MAX_PLAYERS; ++p)
             for (int i = 0; i < g_buildingCount[p]; ++i) {
@@ -404,21 +432,8 @@ void EconomyStep()
                 const int pl = b->m_player;
                 if (pl < 0 || pl >= MAX_PLAYERS) continue;
                 const int add = (b->m_144 >= 1 && b->m_144 <= 5) ? b->m_144 + 1 : 0;
-                if (b->m_type == 0x6A) {
-                    const int old = g_research[pl];
-                    g_research[pl] = min(old + add, 9999);
-                    if (old < 500 && g_research[pl] >= 500)
-                        AddGameEvent(8, -1, -1, pl);
-                }
-                if (b->m_type == 0x69) {
-                    const int old = g_credits[pl];
-                    g_credits[pl] = min(old + add, 99999);
-                    for (int k = 0; k < 5; ++k)
-                        if (old < kSentryCost[k] && g_credits[pl] >= kSentryCost[k] && g_panel[pl].m_flags[k]) {
-                            AddGameEvent(7, -1, -1, pl);
-                            break;
-                        }
-                }
+                if (b->m_type == 0x6A) SetEconomy(pl, g_credits[pl], min(g_research[pl] + add, 9999));
+                if (b->m_type == 0x69) SetEconomy(pl, min(g_credits[pl] + add, 99999), g_research[pl]);
             }
     }
 }
@@ -540,7 +555,7 @@ void CPlayerPanel::LevelInit()
 //  left edge (x -19 -> 31, rows 51 px apart from y = 60); an existing one only
 //  gets its count raised.
 // ===========================================================================
-void CPlayerPanel::AddSpecial(int id)
+void CPlayerPanel::AddSpecial(int id, bool announce)
 {
     int kind, icon, ev;
     switch (id) {
@@ -551,7 +566,7 @@ void CPlayerPanel::AddSpecial(int id)
     case 0x20: kind = SP_FIGHTER;  icon = 0x25; ev = 21; break;
     default: return;
     }
-    AddGameEvent(ev, -1, -1, m_player);                // on + player * 0x20
+    if (announce) AddGameEvent(ev, -1, -1, m_player);  // on + player * 0x20
     const int n = ++m_spCount[kind];
     for (int i = 0; i < m_nSpecial; ++i)
         if (m_special[i].m_fNormal == g_spr_ikony[icon]) { m_specialNum[i] = n; return; }
@@ -1617,10 +1632,7 @@ static void InGameKeys(int me)
         g_curLand = g_lastLevel;
         SetGameState(26);
     }
-    if (Hit(ACT_PAUSE) && !NetGame_Active()) {         // pause (single player only for now)
-        SetGameState(15);
-        return;
-    }
+    if (Hit(ACT_PAUSE)) SubmitPause(!g_paused);        // multiplayer: anyone, for everybody
     for (int k = 0; k < 5; ++k) {                      // sentries (was 1..5)
         if (Hit(ACT_TURRET_1 + k) && pn.m_flags[k] && g_credits[me] >= kSentryCost[k])
             PickSentry(me, HOVER_SENTRY + k);
@@ -1691,9 +1703,10 @@ static void InGameKeys(int me)
     if (Hit(ACT_STEP_BACK))                            // stopped selected units back one cell
         for (int i = 0; i < g_unitCount[me]; ++i)
             if (CMobileUnit* u = g_units[me][i])
-                if (u->m_selected[me]) u->StepBack();
+                if (u->m_selected[me]) SubmitStepBack(u);
     if (Hit(ACT_MENU)) SetGameState(20);
     if (Hit(ACT_QUIT)) RequestQuit();
+    if (NetGame_Active()) return;                      // no saves in multiplayer
     if (Hit(ACT_QUICK_SAVE)) {                         // quick save (slot 0)
         g_saveMenu.CaptureThumbnail();
         SaveGameSlot("Rychlé ulo" "ení hry", 0);
@@ -1746,7 +1759,7 @@ void UpdateInGameUI()
     if (g_mouse.clicked && pn.m_hoverLevel && hover > HOVER_PRODUCE && hover <= HOVER_PRODUCE + 5 &&
         pn.m_shown && pn.m_shown->m_player == me) {
         const int slot = hover - HOVER_PRODUCE - 1;
-        if (slot < pn.m_shown->m_144 && pn.m_shown->UpgradeProduction(slot))
+        if (slot < pn.m_shown->m_144 && SubmitUpgrade(me, pn.m_shown, slot))
             for (int i = 0; i < pn.m_nProd; ++i)
                 if (pn.m_prodChoice[i] == slot + 1) pn.m_prodLevel[i].Press(5);
     }
@@ -1803,7 +1816,7 @@ void SerializePanel(CSaveAr& ar, int p, int& mode, int& modeTimer)
     g_Sound.SetActive(false);
     pn.m_nSpecial = 0;
     static const int kIds[5] = { 0x1E, 0x22, 0x1F, 0x21, 0x20 };
-    for (int id : kIds) pn.AddSpecial(id);
+    for (int id : kIds) pn.AddSpecial(id, false);      // silent: only rebuilds the icons
     for (int id : kIds) pn.UseSpecial(id);
     g_Sound.SetActive(wasActive);                      // NOT original: stays off while the game loads
 }
@@ -1859,8 +1872,7 @@ void SerializeEventBar(CSaveAr& ar, int bar)
         ar.Tag(2, 0xD8DB);
         std::string text;
         if (ar.St())
-            for (const EventDef& d : kEvents)
-                if (d.text && d.frame == e.frame) { text = d.text; break; }
+            if (const char* t = EventText(e.frame)) text = t;
         ar.S(text);
         ar.I(e.x);  ar.I(e.y);  ar.I(e.timer);  ar.I(e.pending);  ar.I(e.frame);
     }

@@ -68,6 +68,14 @@ bool SowMakeDirs(const std::string& dir)
 
 bool SowRemoveFile(const std::string& p) { return SDL_RemovePath(SowNativePath(p).c_str()); }
 
+bool SowRemoveTree(const std::string& dir)
+{
+    if (!SowIsDir(dir) || SowRemoveFile(dir)) return true;   // empty folder, or a link (its target stays)
+    for (const std::string& d : SowListDir(dir, true)) SowRemoveTree(dir + "/" + d);
+    for (const std::string& f : SowListDir(dir, false)) SowRemoveFile(dir + "/" + f);
+    return SowRemoveFile(dir);
+}
+
 bool SowCopyFile(const std::string& src, const std::string& dst)
 {
     return SDL_CopyFile(SowNativePath(src).c_str(), SowNativePath(dst).c_str());

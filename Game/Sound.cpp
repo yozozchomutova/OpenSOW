@@ -299,15 +299,11 @@ void CSoundSystem::LoadWav(const std::string& file, int slot)
 }
 
 // ===========================================================================
-// volume for a map point (hundredths of a dB), 0xFFFF = out of earshot
+// distance drop for a map point (hundredths of a dB), 0xFFFF = out of earshot
 //  Two listeners at 1/4 and 3/4 of the view width, half height; the nearest one counts.
 // ===========================================================================
-int CSoundSystem::SfxVolume(int x, int y) const
+int CSoundSystem::DistanceDrop(int x, int y)
 {
-    if (m_volSfx == 0) return DSBVOLUME_MIN;
-    const int base = (m_volSfx - 100) * 30;
-    if (x == -1 || y == -1) return base;               // not positional
-
     const float w = (float)ViewW(), h = (float)ViewH();
     const float dx = fabsf(fabsf(x - g_scrollX - w / 2) - w / 4);
     const float dy = fabsf(y - g_scrollY - h / 2);
@@ -316,7 +312,24 @@ int CSoundSystem::SfxVolume(int x, int y) const
     const float d = sqrtf(dx * dx + dy * dy) * min(1.0f, 400.0f / corner);
 
     const int drop = max(0, (int)(d * 3) - 500);       // full volume up to 167, silent from 667
-    return drop >= 1500 ? 0xFFFF : base - drop;
+    return drop >= 1500 ? 0xFFFF : drop;
+}
+
+// same falloff as a linear gain, 0 = out of earshot
+float CSoundSystem::DistanceGain(int x, int y)
+{
+    const int drop = DistanceDrop(x, y);
+    return drop == 0xFFFF ? 0.f : powf(10.f, -drop / 2000.f);
+}
+
+// volume for a map point (hundredths of a dB), 0xFFFF = out of earshot
+int CSoundSystem::SfxVolume(int x, int y) const
+{
+    if (m_volSfx == 0) return DSBVOLUME_MIN;
+    const int base = (m_volSfx - 100) * 30;
+    if (x == -1 || y == -1) return base;               // not positional
+    const int drop = DistanceDrop(x, y);
+    return drop == 0xFFFF ? 0xFFFF : base - drop;
 }
 
 // 0 in the view centre, +-1920 at its edges, clamped to +-4000; -1 -> centre
@@ -404,13 +417,6 @@ static int Clamp100(int v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
 void CSoundSystem::SetMusicVolume(int v) { m_volMusic = Clamp100(v); m_music.SetVolume(m_volMusic); }
 void CSoundSystem::SetVoiceVolume(int v) { m_volVoice = Clamp100(v); m_speech.SetVolume(m_volVoice); }
 void CSoundSystem::SetSfxVolume(int v)   { m_volSfx   = Clamp100(v); }
-
-const char* SowMusicFolder(const std::string& file)
-{
-    if (!_strnicmp(file.c_str(), "brief", 5)) return "Briefing";
-    if (!_strnicmp(file.c_str(), "level", 5)) return "Ingame";
-    return "Menu";
-}
 
 // data\sounds\music\<folder>\<file> (the original also tried the CD)
 bool CSoundSystem::OpenMusicStream(CSoundStream& s, const std::string& file)

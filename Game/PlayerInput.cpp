@@ -17,6 +17,7 @@
 #include "Aircraft.h"
 #include "KeyBindings.h"
 #include "NetGame.h"
+#include <vector>
 
 extern int g_lastLevel;
 
@@ -37,6 +38,16 @@ static bool s_airMode;                                 // +0x1E8
 static bool s_rallyMode;                               // +0x1E9
 static CBuilding* s_rallyBuilding;                     // +0x1EC (id in the original)
 static bool s_engineerMode;                            // +0x1F0
+
+// Turret chain: press + drag plans it, the release builds it one by one
+static const int kChainDelay = 18;                     // ticks between builds (0.3 s)
+struct ChainCell { int cx, cy; bool ok; };
+struct SentryChain { int type; std::vector<ChainCell> cells; size_t next; int timer; };
+static bool s_chainHold;                               // left button held since a press on the map
+static bool s_chainStarted;                            // the start cell is set
+static int  s_chainX, s_chainY;                        // start cell
+static std::vector<ChainCell> s_chainPlan;             // marks shown while holding
+static std::vector<SentryChain> s_chains;              // released chains being built
 
 enum { CUR_ARROW, CUR_NO, CUR_SELECT, CUR_MOVE, CUR_ATTACK, CUR_FORCE, CUR_REPAIR,
        CUR_CAPTURE, CUR_UPGRADE, CUR_RALLY, CUR_AIR };
@@ -61,6 +72,7 @@ static void ClickEffect(int x, int y, SowFrame* set, int end)
     CEffect* e = new CEffect;
     e->Init(x, y, 3, set, 0, end, 1, true);
     e->m_type = 6;                                     // +0x34
+    e->m_glow = false;
     AddEffect(e);
 }
 
@@ -142,10 +154,20 @@ void SelectOnly(void* object, int player)
 // or the terrain (byte grid) is on it, else free (2).
 //  The cheat flag waives the building rule.
 // ===========================================================================
+static int SentryHeight(int type) { return (type == 0x1C || type == 0x1D) ? 2 : 1; }
+
+// no unit, building, terrain or no-build mark on the cell
+static bool SentryCellFree(int x, int y)
+{
+    const DWORD o = g_gridGround1[x * MAP_MAX + y];
+    const bool unit = o >= 1 && o <= 3 * MAX_UNITS;
+    return !unit && !BuildingAtCell(x, y) && g_Map.m_ground[x][y] == 0 && g_Map.m_noBuild[x][y] == 0;
+}
+
 // Footprint test of a sentry at (cx, cy); cells (optional) get 1 blocked / 2 free
 static bool SentryFits(int player, int type, int cx, int cy, BYTE* cells)
 {
-    const int w = 1, h = (type == 0x1C || type == 0x1D) ? 2 : 1;
+    const int w = 1, h = SentryHeight(type);
     if (cx < 0 || cx + w >= g_mapW || cy < 0 || cy + h >= g_mapH) return false;
 
     bool nearOwn = false;
@@ -160,10 +182,7 @@ static bool SentryFits(int player, int type, int cx, int cy, BYTE* cells)
     int n = 0;
     for (int x = cx; x < cx + w; ++x)
         for (int y = cy; y < cy + h; ++y) {
-            const DWORD o = g_gridGround1[x * MAP_MAX + y];
-            const bool unit = o >= 1 && o <= 3 * MAX_UNITS;
-            const bool blocked = unit || BuildingAtCell(x, y) || g_Map.m_ground[x][y] != 0;
-            if (!blocked && nearOwn) { if (cells) cells[n] = 2; }
+            if (nearOwn && SentryCellFree(x, y)) { if (cells) cells[n] = 2; }
             else { if (cells) cells[n] = 1; ok = false; }
             ++n;
         }
@@ -174,7 +193,7 @@ static void TestSentryPlacement(int player)
 {
     const int type = g_placeSentry;
     s_sentryW = 1;
-    s_sentryH = (type == 0x1C || type == 0x1D) ? 2 : 1;
+    s_sentryH = SentryHeight(type);
     memset(s_cellState, 0, sizeof s_cellState);
     s_placeOk = SentryFits(player, type, s_cx, s_cy, s_cellState);
 }
@@ -188,10 +207,122 @@ bool PlaceSentry(int player, int type, int cx, int cy)
     if (!g_panel[player].m_flags[type - 0x19] || g_credits[player] < SentryCost(type)) return false;
     if (!SentryFits(player, type, cx, cy, NULL)) return false;
     g_credits[player] -= SentryCost(type);
-    CreateBuilding(cx, cy, player, type, false);
+    if (!g_remoteSim) CreateBuilding(cx, cy, player, type, false);     // else sent by the server
     g_Sound.PlayExplosion(PI_SND_SENTRY, cx * 32 + 16, cy * 32 + 16);   // (0x48, x, y)
     g_Map.m_dirty = 1;
     return true;
+}
+
+// ===========================================================================
+//  Turret chain
+// ===========================================================================
+// furthest step between two turrets that still passes the "own building near" rule
+static int ChainReachX() { return 2; }
+static int ChainReachY(int type) { return SentryHeight(type) + 1; }
+
+// free spot at (x, y) or one tile around it, in reach of the last turret in `built`
+static bool FindChainSpot(int type, const std::vector<ChainCell>& built, int x, int y,
+                          int goalX, int goalY, ChainCell& out)
+{
+    const int h = SentryHeight(type);
+    const ChainCell& prev = built.back();
+    int best = INT_MAX;
+    for (int cx = x - 1; cx <= x + 1; ++cx)
+        for (int cy = y - 1; cy <= y + 1; ++cy) {
+            if (cx < 0 || cx + 1 >= g_mapW || cy < 0 || cy + h >= g_mapH) continue;
+            if (abs(cx - prev.cx) > ChainReachX() || abs(cy - prev.cy) > ChainReachY(type)) continue;
+            // nearest to the wanted tile first, then to the goal
+            const int off = (cx - x) * (cx - x) + (cy - y) * (cy - y);
+            const int score = off * 1000000 + (cx - goalX) * (cx - goalX) + (cy - goalY) * (cy - goalY);
+            if (score >= best) continue;
+            bool fits = true;
+            for (const ChainCell& c : built)
+                if (c.cx == cx && abs(c.cy - cy) < h) fits = false;
+            for (int i = 0; i < h && fits; ++i) fits = SentryCellFree(cx, cy + i);
+            if (!fits) continue;
+            best = score;
+            out = { cx, cy, true };
+        }
+    return best != INT_MAX;
+}
+
+// turrets at max distance on the line from the start cell to (gx, gy)
+static void PlanChain(int type, int gx, int gy)
+{
+    s_chainPlan.assign(1, { s_chainX, s_chainY, true });
+    const int dx = gx - s_chainX, dy = gy - s_chainY;
+    const double steps = max(abs(dx) / (double)ChainReachX(), abs(dy) / (double)ChainReachY(type));
+    bool blocked = false;
+    for (int k = 1; k <= (int)steps; ++k) {
+        const int x = s_chainX + (int)floor(dx * k / steps + 0.5);
+        const int y = s_chainY + (int)floor(dy * k / steps + 0.5);
+        ChainCell c = { x, y, false };
+        if (!blocked && !FindChainSpot(type, s_chainPlan, x, y, gx, gy, c)) blocked = true;
+        s_chainPlan.push_back(c);                      // red from the first blocked one on
+    }
+}
+
+static void StopChainHold()
+{
+    s_chainHold = s_chainStarted = false;
+    s_chainPlan.clear();
+}
+
+// the marks under the held button; the release queues the white ones
+static void UpdateChainHold(int player)
+{
+    const int type = g_placeSentry;
+    if (g_mouse.clicked) { StopChainHold(); s_chainHold = true; }
+    if (!s_chainHold) return;
+    if (!g_mouse.down && !g_mouse.released) { StopChainHold(); return; }   // release missed (pause)
+    if (!s_chainStarted && s_placeOk) {                // starts at the first buildable cell
+        s_chainStarted = true;
+        s_chainX = s_cx;  s_chainY = s_cy;
+    }
+    if (s_chainStarted) {
+        if (SentryFits(player, type, s_chainX, s_chainY, NULL)) PlanChain(type, s_cx, s_cy);
+        else { s_chainStarted = false; s_chainPlan.clear(); }   // the start got blocked
+    }
+    if (!g_mouse.released) return;
+    if (s_chainStarted) {
+        SentryChain c = { type, {}, 0, 0 };
+        for (const ChainCell& m : s_chainPlan)
+            if (m.ok) c.cells.push_back(m);
+        s_chains.push_back(c);
+        g_placeSentry = -1;
+    }
+    StopChainHold();
+}
+
+// builds the next turret; false = the chain is over
+static bool StepChain(int player, SentryChain& c)
+{
+    if (g_credits[player] < SentryCost(c.type)) return false;
+    ChainCell& cell = c.cells[c.next];
+    if (c.next > 0) {                                  // something may stand there by now
+        const std::vector<ChainCell> built(c.cells.begin(), c.cells.begin() + c.next);
+        const ChainCell goal = c.cells.back();
+        if (!FindChainSpot(c.type, built, cell.cx, cell.cy, goal.cx, goal.cy, cell)) return false;
+    }
+    if (!SubmitSentry(player, c.type, cell.cx, cell.cy)) return false;
+    c.timer = kChainDelay;
+    return ++c.next < c.cells.size();
+}
+
+static void UpdateChains(int player)
+{
+    for (size_t i = 0; i < s_chains.size(); ) {
+        SentryChain& c = s_chains[i];
+        c.timer -= g_ticks;
+        if (c.timer <= 0 && !StepChain(player, c)) s_chains.erase(s_chains.begin() + i);
+        else ++i;
+    }
+}
+
+void PlayerInput_ResetChains()
+{
+    StopChainHold();
+    s_chains.clear();
 }
 
 bool OrderAirStrike(int player, int type, int x, int y)
@@ -228,9 +359,16 @@ void DrawSentryPlacement(int player)
 {
     (void)player;
     if (g_placeSentry < 0) return;
-    if (MouseOverPanel()) return;                      // drawn only over the map (+0x168 == -1)
+    if (s_chainPlan.empty() && MouseOverPanel()) return;   // drawn only over the map (+0x168 == -1)
     ScreenLock sc;
     if (!sc.ok) return;
+    if (!s_chainPlan.empty()) {
+        const int h = SentryHeight(g_placeSentry);
+        for (const ChainCell& c : s_chainPlan)
+            for (int i = 0; i < h; ++i)
+                DrawSpriteAdd(c.cx * 32 + 16, (c.cy + i) * 32 + 16, false, g_spr_sizer[c.ok ? 0 : 1], sc.bits, sc.pitch);
+        return;
+    }
     int n = 0;
     for (int x = s_cx; x < s_cx + s_sentryW; ++x)
         for (int y = s_cy; y < s_cy + s_sentryH; ++y) {
@@ -447,6 +585,7 @@ void UnitsMouseInput(int player)
     s_hoverBuilding = NULL;
     s_cursorMode = g_cursorVariant;
     MouseHandler(player);
+    if ((unsigned)player < MAX_PLAYERS) UpdateChains(player);
     SetGameCursorVariant(s_cursorMode);
 }
 
@@ -466,6 +605,9 @@ static void MouseHandler(int player)
     g_Map.UpdateShake(player);                         // camera shake, before edge scrolling
 
     SetCursor(CUR_ARROW);
+    if (g_placeSentry == -1) StopChainHold();
+    // RMB while holding cancels only the chain, the turret stays picked
+    if (s_chainHold && g_mouse.rclicked) { StopChainHold(); s_rValid = false; }
     // RMB click (moved at most 4 px) cancels the air strike, sentry and rally modes
     if (g_mouse.rreleased && s_rValid) {
         s_airMode = false;
@@ -497,7 +639,7 @@ static void MouseHandler(int player)
     s_cx = s_wx >> 5;  s_cy = s_wy >> 5;
 
     // the panel (already ran in UpdateInGameUI)
-    const int hover = s_dragging ? HOVER_NONE : g_panel[player].m_hover;
+    const int hover = (s_dragging || s_chainHold) ? HOVER_NONE : g_panel[player].m_hover;
     if (hover != HOVER_NONE) {
         SetCursor(CUR_ARROW);
         PanelClick(player, hover);
@@ -532,11 +674,9 @@ static void MouseHandler(int player)
 
     // sentry placement
     if (g_placeSentry != -1) {
-        if (g_mouse.released && s_placeOk) {
-            SubmitSentry(player, g_placeSentry, s_cx, s_cy);
-            g_placeSentry = -1;
-        }
-        if (g_placeSentry != -1) { SetCursor(CUR_ARROW); return; }
+        UpdateChainHold(player);
+        SetCursor(CUR_ARROW);
+        return;
     }
 
     // rally point

@@ -48,7 +48,7 @@ public:
 
     void Init(int player);
     void LevelInit();
-    void AddSpecial(int id);                           // id 0x1E..0x22
+    void AddSpecial(int id, bool announce = true);     // id 0x1E..0x22; announce = banner + speech
     int  SpecialCount(int id) const;                   // +0x10 count of id 0x1E..0x22
     void UseSpecial(int id);                           // one less; the button goes at 0
     void Update();
@@ -100,6 +100,7 @@ void InGameUI_ForgetObjects();          // object lists rebuilt (multiplayer sna
 void LevelInitPanels();
 // on the ticks of phase 0 (once per game second): labs and mines produce
 void EconomyStep();                                    // one game second of labs and mines
+void SetEconomy(int player, int credits, int research);   // new values + "can afford" events
 void UpdatePower(int player);                          // wind plants (0x6B) -> g_power
 // per frame: keys (F1 card, 1..5 sentries), panel Update + HitTest of the local player
 void UpdateInGameUI();
@@ -116,8 +117,8 @@ bool LastEventPos(int player, int* x, int* y);
 bool ChatTyping();
 // WM_CHAR in state 7: the chat line being typed (and the cheats)
 void InGameChar(UINT ch);
-// state 15: pause ("P A U Z A"), P resumes
-void Pause_StateHandler();
+// "gm 500", "s 3"...: runs a cheat for a player; x / y = world point for s and b
+bool RunCheat(const std::string& text, int player, int x, int y);
 
 // NOT original: unit groups 1..5 of the local player (keys: KeyBindings.h)
 enum { NUM_UNIT_GROUPS = 5 };

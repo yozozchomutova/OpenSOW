@@ -73,6 +73,7 @@ BinJson Block(const char* tag, const BinJson& data)
     b.Set("data", data);
     return b;
 }
+} // namespace
 
 // .map -> mapTiles
 bool ConvertMap(const std::vector<uint8_t>& file, BinJson& out, int& w, int& h,
@@ -85,26 +86,27 @@ bool ConvertMap(const std::vector<uint8_t>& file, BinJson& out, int& w, int& h,
     if (!r.ok || w <= 0 || h <= 0 || w > 128 || h > 128) { error = "map: bad size"; return false; }
 
     std::vector<uint8_t> tiles((size_t)w * h, 0);
-    bool oddValues = false;
+    bool oddValues = false, buildings = false;
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) {
             r.U16();                                   // id, always (x << 8) | y
             uint32_t ground = r.U32(), air = r.U32();
-            uint8_t b0 = r.U8(), b1 = r.U8(), b2 = r.U8();
-            uint32_t d3 = r.U32();
+            uint8_t fog = r.U8(), noLanding = r.U8(), noBuild = r.U8();
+            uint32_t building = r.U32();               // runtime building handle
             uint8_t t = 0;
-            if (ground) t |= MAPTILE_GROUND_BLOCKED;
-            if (air)    t |= MAPTILE_AIR_BLOCKED;
-            if (b0)     t |= MAPTILE_B0;
-            if (b1)     t |= MAPTILE_B1;
-            if (b2)     t |= MAPTILE_B2;
-            if (d3)     t |= MAPTILE_D3;
-            if ((ground && ground != 0xFFFFFD) || (air && air != 0xFFFFFD) || b0 > 1 || b1 > 1 || b2 > 1)
+            if (building) { buildings = true; ground = 0; noBuild = 0; }   // savegame: the building stamp
+            if (ground)    t |= MAPTILE_GROUND_BLOCKED;
+            if (air)       t |= MAPTILE_AIR_BLOCKED;
+            if (fog)       t |= MAPTILE_FOG;
+            if (noLanding) t |= MAPTILE_NO_LANDING;
+            if (noBuild)   t |= MAPTILE_NO_BUILD;
+            if ((ground && ground != 0xFFFFFD) || (air && air != 0xFFFFFD) || noLanding > 1 || noBuild > 1)
                 oddValues = true;
             tiles[(size_t)y * w + x] = t;
         }
     if (!r.ok) { error = "map: file too short"; return false; }
     if (oddValues) warnings.push_back("map: some layer values were not 0/1, stored as flags only");
+    if (buildings) warnings.push_back("map: building stamps (savegame) removed");
     if (r.U8() == 1) warnings.push_back("map: player home views not converted");
     if (r.I32() > 0) warnings.push_back("map: map objects not converted");
 
@@ -226,8 +228,6 @@ bool ConvertEdt(const std::vector<uint8_t>& file, BinJson& level, std::string& e
         air.Set("meteors", m.start22[p]);
         t.Set("aircraft", air);
         teams.Push(t);
-        for (int k = 5; k < 10; ++k)
-            if (flags[p][k]) { warnings.push_back(Format("edt: team %d flag %d not converted", p, k)); break; }
     }
 
     // units: objects (tag 0xE0) and buildings (tag 0x7B)
@@ -286,9 +286,9 @@ bool ConvertEdt(const std::vector<uint8_t>& file, BinJson& level, std::string& e
 
     BinJson s = BinJson::MakeObject();
     s.Set("gameMode", m.gameMode);
+    s.Set("neutralAdvancersDisabled", m.noType28[2] == 1);
     level["level_data"].Push(Block("settings", s));
     return true;
-}
 }
 
 const char* SowTeamName(int player)
@@ -317,6 +317,13 @@ int SowTypeFromName(const std::string& name)
     int id = 0;
     if (SDL_sscanf(name.c_str(), "type_%d", &id) == 1) return id;
     return -1;
+}
+
+bool IsBuiltInLevelBlock(const std::string& tag)
+{
+    for (const char* k : { "srfImage", "mapTiles", "overlayMap", "mapObjects", "units", "teams", "timeLimit", "settings" })
+        if (tag == k) return true;
+    return false;
 }
 
 const BinJson* FindLevelBlock(const BinJson& level, const char* tag)

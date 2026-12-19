@@ -8,14 +8,16 @@
 
 namespace NetProto {
 
-const uint16_t VERSION       = 6;       // bump when messages change
+const uint16_t VERSION       = 8;       // bump when messages change
 const uint16_t DEFAULT_PORT  = 26100;
 const int      CHANNELS      = 2;
 const int      CH_RELIABLE   = 0;       // lobby + orders, reliable and ordered
 const int      CH_CURSOR     = 1;       // cursor positions, unreliable
 const int      MAX_ORDERS    = 255;     // unit orders in one packet
 const int      TICK_RATE     = 60;      // game ticks per second (server)
-const int      SNAPSHOT_TICKS = 5 * 60; // full game state every 5 s
+const int      UPDATE_TICKS  = 6;       // changes are sent 10 times a second
+const int      HASH_TICKS    = 120;     // desync check every 2 s
+const int      RESYNC_TICKS  = 120;     // a client gets a full state at most every 2 s
 const int      MAX_CLIENTS   = 16;      // ENet peers on the server
 const int      MAX_PER_TEAM  = 4;       // players + bots on one side
 const int      MAX_NAME      = 24;
@@ -43,6 +45,7 @@ enum Msg : uint8_t {
     C_START,            // -                       (host, everyone ready)
     C_ORDERS,           // u8 count, count x Order (in game)
     C_CURSOR,           // i32 x, i32 y            (in game, world pixels, CH_CURSOR)
+    C_RESYNC,           // -                       (in game: send me the full game state)
 
     // server -> client
     S_WELCOME = 64,     // u32 yourMemberId
@@ -55,7 +58,8 @@ enum Msg : uint8_t {
     S_START,            // u32 levelRev
     S_ORDERS,           // u8 player (sender's team), u8 count, count x Order
     S_CURSOR,           // u32 memberId, i32 x, i32 y (CH_CURSOR)
-    S_SNAPSHOT,         // u32 server tick, rest = packed game state (NetGame_MakeSnapshot)
+    S_SNAPSHOT,         // u32 server tick, rest = packed game state (NetGame_MakeSnapshot), on C_RESYNC
+    S_UPDATE,           // what changed in the game (NetSync_WriteUpdate)
 };
 
 // One unit order (CMobileUnit::Command); the player comes from the server

@@ -112,6 +112,7 @@ bool SowIsFile(const std::string& p);
 bool SowIsDir(const std::string& p);
 bool SowMakeDirs(const std::string& dir);          // with parents; true if it exists afterwards
 bool SowRemoveFile(const std::string& p);
+bool SowRemoveTree(const std::string& dir);         // folder with everything in it; true if it is gone
 bool SowCopyFile(const std::string& src, const std::string& dst);   // overwrites
 // Names in dir (no "." / ".."); dirs = folders instead of files; pattern like "*.wav" (case-insensitive)
 std::vector<std::string> SowListDir(const std::string& dir, bool dirs, const char* pattern = "*");

@@ -116,6 +116,8 @@ public:
 
     int  SfxVolume(int x, int y) const;             // (0xFFFF = out of earshot)
     static int SfxPan(int x);
+    static int DistanceDrop(int x, int y);          // (0xFFFF = out of earshot)
+    static float DistanceGain(int x, int y);        // 0..1, also scales the camera shake
 
     CSoundStream  m_music;                          // +0x04
     CSoundStream  m_speech;                         // +0x28

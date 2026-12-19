@@ -48,6 +48,7 @@ extern int  g_displayRes;                             // index into g_resList
 extern int  g_advancerIdleSec;                        // idle advancer report delay (30 = off)
 extern int  g_uiLayout;                               // HUD credits/research position
 extern bool g_pauseWhenMinimized;
+extern bool g_paused;                                 // P pause: input runs, simulation stops
 void Display_Load();
 void Display_Save();
 const char* Display_ModeName(int mode);

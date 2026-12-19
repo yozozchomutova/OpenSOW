@@ -15,6 +15,26 @@ static std::string ReadText(const std::string& path)
     return std::string(b.begin(), b.end());
 }
 
+// "dll_name" -> file name inside the dataset folder; the extension follows the OS
+static std::string LibraryName(const std::string& folder, std::string name)
+{
+    name.erase(0, name.find_first_not_of("/\\"));
+    if (name.empty()) return name;
+    if (name.find("..") != std::string::npos || name.find(':') != std::string::npos) {
+        SowLog("Datasets: %s: dll_name must stay inside the dataset folder, ignored", folder.c_str());
+        return std::string();
+    }
+#if defined(__APPLE__)
+    const char* ext = ".dylib";
+#elif defined(_WIN32)
+    const char* ext = ".dll";
+#else
+    const char* ext = ".so";
+#endif
+    if (name.size() > 4 && !_stricmp(name.c_str() + name.size() - 4, ".dll")) name.resize(name.size() - 4);
+    return name + ext;
+}
+
 // dataset.json -> info; false when missing or invalid
 static bool ReadInfo(const std::string& folder, SowDataset& ds)
 {
@@ -31,6 +51,8 @@ static bool ReadInfo(const std::string& folder, SowDataset& ds)
     ds.author      = j.GetString("ds_author");
     ds.description = j.GetString("ds_description");
     ds.version     = j.GetString("ds_version");
+    ds.gameVersion = j.GetString("game_version");
+    ds.dll         = LibraryName(folder, j.GetString("dll_name"));
     return true;
 }
 
@@ -54,7 +76,7 @@ void Datasets_Load()
         if (ReadInfo(f, ds)) found.push_back(ds);
     }
 
-    // saved order + flags first, unknown datasets after them (enabled)
+    // saved order + flags first, unknown datasets after them (enabled, code mods disabled)
     s_list.clear();
     BinJson save;
     const std::string text = ReadText(g_strCDRoot + kSaveFile);
@@ -64,13 +86,17 @@ void Datasets_Load()
         const std::string folder = items[i].GetString("ds_folder");
         for (size_t k = 0; k < found.size(); ++k) {
             if (_stricmp(found[k].folder.c_str(), folder.c_str())) continue;
-            found[k].enabled = items[i].GetBool("ds_enabled", true);
+            found[k].enabled = items[i].GetBool("ds_enabled", true) &&
+                               (found[k].dll.empty() || items[i].GetBool("ds_code_allowed", false));
             s_list.push_back(found[k]);
             found.erase(found.begin() + k);
             break;
         }
     }
-    for (const SowDataset& ds : found) s_list.push_back(ds);
+    for (SowDataset& ds : found) {
+        ds.enabled = ds.dll.empty();                  // code runs only after the player enables it
+        s_list.push_back(ds);
+    }
 
     RebuildSearch();
     for (const std::string& d : s_search) SowLog("Datasets: %s", d.c_str());
@@ -83,6 +109,7 @@ void Datasets_Save()
         BinJson e = BinJson::MakeObject();
         e.Set("ds_folder", ds.folder);
         e.Set("ds_enabled", ds.enabled);
+        if (!ds.dll.empty()) e.Set("ds_code_allowed", ds.enabled);
         items.Push(e);
     }
     BinJson root = BinJson::MakeObject();

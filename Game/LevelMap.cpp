@@ -6,6 +6,8 @@
 // CLevelMap::Draw StampDepthTile
 // grids
 #include "LevelMap.h"
+#include "ModLoader.h"
+#include "MapObjects.h"
 #include "OpenData.h"
 #include "InGameUI.h"
 #include "SowGlobals.h"
@@ -15,6 +17,7 @@
 #include "Script.h"
 #include "SaveArchive.h"
 #include "SowLevel.h"
+#include "Sound.h"
 #include "Renderer.h"
 #include "Surface.h"
 #include <map>
@@ -22,7 +25,8 @@
 CLevelMap g_Map;
 int  g_mapW, g_mapH;
 int  g_lastLevel = -1;
-SowSurface* g_pLevelPic = NULL;
+static std::vector<DWORD> s_levelPx;                   // terrain picture, 32-bit BGRA
+static int s_levelW, s_levelH;
 SowFrame g_tilFrames[MAX_TILES];
 static BYTE* s_tilData = NULL;                         // the .til file block
 int  g_tilCount;
@@ -82,10 +86,10 @@ bool CLevelMap::Load(SowArchive& ar)
             ar >> m_id[x][y];
             ar >> m_ground[x][y];
             ar >> m_air[x][y];
-            ar >> m_b0[x][y];
-            ar >> m_b1[x][y];
-            ar >> m_b2[x][y];
-            ar >> m_d3[x][y];
+            ar >> m_fog[x][y];
+            ar >> m_noLanding[x][y];
+            ar >> m_noBuild[x][y];
+            ar >> m_buildingAt[x][y];
         }
 
     BuildGrids();
@@ -113,12 +117,16 @@ bool CLevelMap::Load(SowArchive& ar)
     }
 
     int objects; ar >> objects;
-    if (objects > 0) {
-        // Each object: new CMapObject (0x20 bytes), ->Serialize(ar)
-        // appended to the array at +0xB8. No shipped map has any.
-        SowLog("Map: %d map objects not supported yet", objects);
-        throw ArchiveError("Unsupported object in the archive.");
+    // CMapObject records: read and dropped (no shipped map has any)
+    for (int i = 0; i < objects; ++i) {
+        WORD ver, magic; DWORD kind;
+        ar >> ver >> magic >> kind;
+        if (magic != 0xAB30 || kind > 1) throw ArchiveError("Invalid archive format.");
+        int v[5]; BYTE flags[2];
+        ar >> v[0] >> v[1] >> v[2];
+        if (kind == 0) ar >> v[3] >> v[4] >> flags[0] >> flags[1];
     }
+    if (objects > 0) SowLog("Map: %d map objects skipped", objects);
     m_objectCount = 0;
 
     g_mapW = m_w;
@@ -163,20 +171,19 @@ bool CLevelMap::LoadTiles(int w, int h, int camX, int camY, const std::vector<ui
     UpdateScrollLimits();
     memset(m_ground, 0, sizeof m_ground);
     memset(m_air, 0, sizeof m_air);
-    memset(m_b0, 0, sizeof m_b0);
-    memset(m_b1, 0, sizeof m_b1);
-    memset(m_b2, 0, sizeof m_b2);
-    memset(m_d3, 0, sizeof m_d3);
+    memset(m_fog, 0, sizeof m_fog);
+    memset(m_noLanding, 0, sizeof m_noLanding);
+    memset(m_noBuild, 0, sizeof m_noBuild);
+    memset(m_buildingAt, 0, sizeof m_buildingAt);
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x) {
             const uint8_t t = tiles[(size_t)y * w + x];
             m_id[x][y]     = (WORD)((x << 8) | y);
             m_ground[x][y] = (t & MAPTILE_GROUND_BLOCKED) ? 0xFFFFFD : 0;
             m_air[x][y]    = (t & MAPTILE_AIR_BLOCKED) ? 0xFFFFFD : 0;
-            m_b0[x][y]     = (t & MAPTILE_B0) ? 1 : 0;
-            m_b1[x][y]     = (t & MAPTILE_B1) ? 1 : 0;
-            m_b2[x][y]     = (t & MAPTILE_B2) ? 1 : 0;
-            m_d3[x][y]     = (t & MAPTILE_D3) ? 1 : 0;
+            m_fog[x][y]       = (t & MAPTILE_FOG) ? 1 : 0;
+            m_noLanding[x][y] = (t & MAPTILE_NO_LANDING) ? 1 : 0;
+            m_noBuild[x][y]   = (t & MAPTILE_NO_BUILD) ? 1 : 0;
         }
     BuildGrids();
     m_objectCount = 0;
@@ -245,8 +252,12 @@ void CLevelMap::BuildGrids()
 // ===========================================================================
 bool CLevelMap::ScrollBy(int dx, int dy, int player)
 {
+    return MoveView(dx * 2, dy * 2, player);           // sic: applied twice
+}
+
+bool CLevelMap::MoveView(int dx, int dy, int player)
+{
     m_viewX[player] += dx; m_viewY[player] += dy;
-    m_viewX[player] += dx; m_viewY[player] += dy;      // sic: applied twice
     if (m_viewX[player] < 0) m_viewX[player] = 0;
     if (m_viewY[player] < 0) m_viewY[player] = 0;
     if (m_viewX[player] > m_maxScrollX) m_viewX[player] = m_maxScrollX;
@@ -262,8 +273,28 @@ bool CLevelMap::ScrollBy(int dx, int dy, int player)
 // Camera shake
 static int ShakeRnd(int n) { return n ? rand() % n : 0; }
 
+// Random kick along one axis: +-4..10 px
+static float ShakeKickPx()
+{
+    const int px = 4 + 2 * ShakeRnd(4);
+    return (float)(ShakeRnd(2) ? px : -px);
+}
+
+// Scrolls whole pixels, keeps the rest for the next step
+void CLevelMap::ShakeView(float dx, float dy, int player)
+{
+    ShakeKick& r = m_shakeRest[player];
+    r.x += dx;
+    r.y += dy;
+    const int ix = (int)lroundf(r.x), iy = (int)lroundf(r.y);
+    r.x -= ix;
+    r.y -= iy;
+    MoveView(ix, iy, player);
+}
+
 void CLevelMap::StartShake(int n, int x, int y)
 {
+    if (CSoundSystem::DistanceGain(x, y) <= 0) return; // too far, keep the running shake
     for (int p = 0; p <= 0; ++p) {                     // single game: player 0 only
         m_shakeKicks[p].clear();                       // dropped, not undone (original quirk)
         m_p48[p] = 0;
@@ -286,20 +317,16 @@ void CLevelMap::UpdateShake(int p)
         if (--m_p48[p] > 0) continue;
         m_p48[p] = 1;
         if (--m_p54[p] >= 0) {
-            const double dx = m_p60[p] - (g_scrollX + ViewW() / 2);
-            const double dy = m_p6C[p] - (g_scrollY + ViewH() / 2);
-            const int a = max(0, 9 - (int)sqrt(dx * dx + dy * dy) / 256);
-            const int half = a / 2;
-            POINT k;
-            k.x = ShakeRnd(2) == 1 ? ShakeRnd(half) + 2 : -2 - ShakeRnd(half);
-            k.y = ShakeRnd(2) == 1 ? ShakeRnd(half) + 2 : -2 - ShakeRnd(half);
+            // setting 1..10 = 10..100 %
+            const float s = g_settings[p].shakes / 10.f * CSoundSystem::DistanceGain(m_p60[p], m_p6C[p]);
+            const ShakeKick k = { ShakeKickPx() * s, ShakeKickPx() * s };
             m_shakeKicks[p].push_back(k);
-            ScrollBy(k.x, k.y, p);
+            ShakeView(k.x, k.y, p);
         } else {
             const int i = ShakeRnd((int)m_shakeKicks[p].size());
-            const POINT k = m_shakeKicks[p][i];
+            const ShakeKick k = m_shakeKicks[p][i];
             m_shakeKicks[p].erase(m_shakeKicks[p].begin() + i);
-            ScrollBy(-k.x, -k.y, p);
+            ShakeView(-k.x, -k.y, p);
         }
     }
 }
@@ -314,6 +341,10 @@ void CLevelMap::UpdateScrollLimits()
 // In-game zoom
 // ===========================================================================
 float g_zoom = 1.f;
+bool  g_zoomEnabled = true;
+static const float kZoomLevels[] = { 0.5f, 0.75f, 1.f, 1.5f, 2.f };
+enum { ZOOM_COUNT = sizeof kZoomLevels / sizeof kZoomLevels[0], ZOOM_DEFAULT = 2 };
+static int  s_zoomLevel = ZOOM_DEFAULT;
 static bool s_inWorld;
 static int  s_realW, s_realH;                          // screen size during BeginWorldView
 
@@ -324,25 +355,54 @@ int ViewH() { return (int)ceilf(ScreenH() / g_zoom); }
 int MouseWorldX() { return g_scrollX + (int)(g_mouse.x / g_zoom); }
 int MouseWorldY() { return g_scrollY + (int)(g_mouse.y / g_zoom); }
 
-void ZoomView(int notches, int sx, int sy, int player)
+// Nearest usable level: the view must fit in the map, the highest level if none does
+static int AllowedZoom(int level)
 {
-    const float z = max(ZOOM_MIN, min(ZOOM_MAX, g_zoom * powf(1.25f, (float)notches)));
-    if (z == g_zoom || !Gfx::Ready()) return;
+    if (!g_zoomEnabled || !Gfx::Ready()) return ZOOM_DEFAULT;
+    level = max(0, min(ZOOM_COUNT - 1, level));
+    while (level < ZOOM_COUNT - 1 &&
+           (ScreenW() > g_Map.m_w * MAP_CELL * kZoomLevels[level] ||
+            ScreenH() > g_Map.m_h * MAP_CELL * kZoomLevels[level])) ++level;
+    return level;
+}
+
+static void SetZoomLevel(int level, int sx, int sy, int player)
+{
+    if (level == s_zoomLevel) return;
     const float wx = g_scrollX + sx / g_zoom, wy = g_scrollY + sy / g_zoom;
-    g_zoom = fabsf(z - 1.f) < 0.01f ? 1.f : z;         // snap back to 1:1
+    s_zoomLevel = level;
+    g_zoom = kZoomLevels[level];
     g_Map.UpdateScrollLimits();
     g_Map.ScrollTo((int)(wx - sx / g_zoom), (int)(wy - sy / g_zoom), player);
     g_Map.m_dirty = 1;
 }
 
+void ZoomView(int steps, int sx, int sy, int player)
+{
+    SetZoomLevel(AllowedZoom(s_zoomLevel + steps), sx, sy, player);
+}
+
+void ResetZoom()
+{
+    s_zoomLevel = AllowedZoom(ZOOM_DEFAULT);
+    g_zoom = kZoomLevels[s_zoomLevel];
+    g_Map.UpdateScrollLimits();
+}
+
+void CheckZoom(int player)
+{
+    SetZoomLevel(AllowedZoom(s_zoomLevel), g_screenW / 2, g_screenH / 2, player);
+    g_Map.UpdateScrollLimits();                        // a load from a menu used the menu size
+}
+
 void BeginWorldView()
 {
     if (s_inWorld) return;
-    if (!Gfx::Ready()) g_zoom = 1.f;                   // CPU path draws 1:1
     s_realW = g_screenW; s_realH = g_screenH;
     s_inWorld = true;
     g_screenW = ViewW(); g_screenH = ViewH();
     Gfx::SetWorldScale(g_zoom);
+    Gfx::SetShaderFrame(g_clockTotal / 60.f, (float)g_scrollX, (float)g_scrollY);
 }
 
 void EndWorldView()
@@ -351,6 +411,7 @@ void EndWorldView()
     s_inWorld = false;
     g_screenW = s_realW; g_screenH = s_realH;
     Gfx::SetWorldScale(1.f);
+    Gfx::EndWorld();
 }
 
 // ===========================================================================
@@ -398,7 +459,10 @@ void CLevelMap::SetHome(int x, int y, int player)
 // (on the GPU: sets / clears `gpuBit` of the stencil mask).
 static void MaskTile(BYTE* buf, int gpuBit, int x, int y, SowFrame f, BYTE value, bool set);
 
-void StampDepthTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf2, Gfx::MASK_DEPTH, x, y, f, (BYTE)g_depthStamp, true); }
+void StampDepthTile(int x, int y, SowFrame f, bool building)
+{
+    MaskTile(g_pScreenBuf2, Gfx::MASK_DEPTH | (building ? Gfx::MASK_BUILDING : 0), x, y, f, (BYTE)g_depthStamp, true);
+}
 // a shadow frame stamped into the shadow mask with (units
 // drawn over it are darkened)
 void StampShadowTile(int x, int y, SowFrame f) { MaskTile(g_pScreenBuf1, Gfx::MASK_SHADOW, x, y, f, (BYTE)g_depthStamp2, true); }
@@ -469,19 +533,33 @@ static void ForgetLevelTexture()
 
 static void DrawTerrainGpu()
 {
-    if (!g_pLevelPic) return;
+    if (s_levelPx.empty()) return;
     if (!Gfx::IsValid(s_levelTex) && !s_levelTexFailed) {   // new picture or device
         Gfx::FreeTexture(s_levelTex);
-        s_levelTex = Gfx::CreateTexture(g_pLevelPic);
+        s_levelTex = Gfx::CreateTextureBGRA(s_levelPx.data(), s_levelW, s_levelH);
         s_levelTexFailed = !s_levelTex;
-        if (s_levelTexFailed) SowLog("Level gfx: %dx%d too big for the GPU", g_pLevelPic->Width(), g_pLevelPic->Height());
+        if (s_levelTexFailed) SowLog("Level gfx: %dx%d too big for the GPU", s_levelW, s_levelH);
     }
     // the visible part, clipped to the picture (black past its edge)
     const RECT src = { max(g_scrollX, 0), max(g_scrollY, 0),
-                       min(g_scrollX + g_screenW, g_pLevelPic->Width()), min(g_scrollY + g_screenH, g_pLevelPic->Height()) };
+                       min(g_scrollX + g_screenW, s_levelW), min(g_scrollY + g_screenH, s_levelH) };
     if (src.right <= src.left || src.bottom <= src.top) return;
     const RECT dst = { src.left - g_scrollX, src.top - g_scrollY, src.right - g_scrollX, src.bottom - g_scrollY };
     Gfx::Draw(s_levelTex, dst, &src, Gfx::White, Gfx::BLEND_OPAQUE);
+}
+
+// CPU fallback: the visible part, converted to the back buffer's 16 bits
+static void DrawTerrainCpu()
+{
+    if (s_levelPx.empty() || !g_pBackBuffer) return;
+    const int x0 = max(g_scrollX, 0), x1 = min(g_scrollX + min(g_screenW, g_pBackBuffer->Width()), s_levelW);
+    const int y0 = max(g_scrollY, 0), y1 = min(g_scrollY + min(g_screenH, g_pBackBuffer->Height()), s_levelH);
+    for (int y = y0; y < y1; ++y) {
+        const DWORD* src = &s_levelPx[(size_t)y * s_levelW];
+        WORD* dst = (WORD*)((BYTE*)g_pBackBuffer->Bits() + (size_t)(y - g_scrollY) * g_pBackBuffer->Pitch());
+        for (int x = x0; x < x1; ++x)
+            dst[x - g_scrollX] = PackRGB16((BYTE)src[x], (BYTE)(src[x] >> 8), (BYTE)(src[x] >> 16), g_pixelFormat);
+    }
 }
 
 void CLevelMap::Draw()
@@ -501,21 +579,7 @@ void CLevelMap::Draw()
         if (g_pScreenBuf1) memset(g_pScreenBuf1, 0, g_screenW * g_screenH);
     }
 
-    if (!gpu && g_pLevelPic && g_pBackBuffer) {
-        HRESULT hr;
-        // NOT original: OpenSOWData has only the full-size picture (no .srfa),
-        // so it is drawn 1:1 in both detail modes
-        if (true) {                                    // .srf, 1:1
-            RECT src = { g_scrollX, g_scrollY, g_scrollX + g_screenW, g_scrollY + g_screenH };
-            hr = g_pBackBuffer->BltFast(0, 0, g_pLevelPic, &src);
-        } else {                                       // .srfa, half size stretched 2x
-            RECT dst = { 0, 0, g_screenW, g_screenH };
-            RECT src = { g_scrollX / 2, g_scrollY / 2,
-                         g_scrollX / 2 + g_screenW / 2, g_scrollY / 2 + g_screenH / 2 };
-            hr = g_pBackBuffer->Blt(&dst, g_pLevelPic, &src);
-        }
-        if (FAILED(hr)) GfxError("Can't draw a level", hr);   // (text not checked)
-    }
+    if (!gpu) DrawTerrainCpu();
 
     // depth tiles of the visible cells
     int cx0 = g_scrollX / MAP_CELL, cy0 = g_scrollY / MAP_CELL;
@@ -540,16 +604,19 @@ void CLevelMap::Draw()
 bool LoadLevelGfx(const std::string& name)
 {
     ForgetLevelTexture();
-    if (g_pLevelPic) { g_pLevelPic->Release(); g_pLevelPic = NULL; }
+    s_levelPx.clear();
 
     if (!g_Map.LoadTmi("data/levels/" + name + ".tmi"))
         return FatalError("Can't load a level gfx");
 
     std::string pic = "data/levels/" + name + ".srf";   // NOT original: no .srfa in OpenSOWData
     int w = 0, h = 0;
-    g_pLevelPic = LoadSrfToSurface(pic, &w, &h);
-    if (!g_pLevelPic)
+    if (!LoadSrfBgra(pic, s_levelPx, w, h)) {
+        s_levelPx.clear();
         return FatalError("Can't load a level gfx");
+    }
+    s_levelW = w;
+    s_levelH = h;
     SowLog("Level gfx: %s %dx%d", pic.c_str(), w, h);
 
     FreeTsp(g_tilFrames, MAX_TILES, &s_tilData);      // NOT original: a custom level may own them
@@ -589,34 +656,49 @@ static std::vector<WORD> OverlayCellFrame(const std::vector<uint8_t>& ov, int ov
     return f;
 }
 
-bool LoadLevelGfxFromMemory(const std::vector<uint8_t>& jpg, const std::vector<uint8_t>& overlay, int overlayW, int overlayH)
+void BuildDepthTiles(const std::vector<uint8_t>& overlay, int overlayW, int overlayH, int mapW, int mapH,
+                     std::vector<std::vector<WORD>>& frames, std::vector<WORD>& grid)
 {
-    ForgetLevelTexture();
-    if (g_pLevelPic) { g_pLevelPic->Release(); g_pLevelPic = NULL; }
-    int w = 0, h = 0;
-    g_pLevelPic = LoadJpegMemToSurface(jpg.data(), (int)jpg.size(), &w, &h);
-    if (!g_pLevelPic) return false;
-
-    // depth tiles: one frame per cell with hidden pixels, identical frames shared
-    FreeTsp(g_tilFrames, MAX_TILES, &s_tilData);
-    g_tilCount = 0;
-    std::vector<WORD> all;
-    std::vector<size_t> starts;
-    std::map<std::vector<WORD>, int> unique;
-    for (int cy = 0; cy < MAP_MAX; ++cy)
-        for (int cx = 0; cx < MAP_MAX; ++cx) {
-            g_Map.m_tile[cx][cy] = 0xFFFF;             // >= g_tilCount: nothing stamped
-            if (cx >= g_Map.m_w || cy >= g_Map.m_h || overlay.size() < (size_t)overlayW * overlayH) continue;
+    frames.clear();
+    grid.assign((size_t)mapW * mapH, 0xFFFF);
+    if (overlay.size() < (size_t)overlayW * overlayH) return;
+    std::map<std::vector<WORD>, WORD> unique;
+    for (int cy = 0; cy < mapH; ++cy)
+        for (int cx = 0; cx < mapW; ++cx) {
             std::vector<WORD> f = OverlayCellFrame(overlay, overlayW, overlayH, cx, cy);
             if (f.empty()) continue;
             auto it = unique.find(f);
             if (it == unique.end()) {
-                it = unique.emplace(f, (int)starts.size()).first;
-                starts.push_back(all.size());
-                all.insert(all.end(), f.begin(), f.end());
+                it = unique.emplace(f, (WORD)frames.size()).first;
+                frames.push_back(std::move(f));
             }
-            g_Map.m_tile[cx][cy] = (WORD)it->second;
+            grid[(size_t)cy * mapW + cx] = it->second;
         }
+}
+
+bool LoadLevelGfxFromMemory(const std::vector<uint8_t>& jpg, const std::vector<uint8_t>& overlay, int overlayW, int overlayH)
+{
+    ForgetLevelTexture();
+    s_levelPx.clear();
+    int w = 0, h = 0;
+    if (!DecodeJpegBgra(jpg.data(), (int)jpg.size(), s_levelPx, w, h)) return false;
+    s_levelW = w;
+    s_levelH = h;
+
+    // depth tiles: one frame per cell with hidden pixels, identical frames shared
+    FreeTsp(g_tilFrames, MAX_TILES, &s_tilData);
+    g_tilCount = 0;
+    std::vector<std::vector<WORD>> frames;
+    std::vector<WORD> grid, all;
+    std::vector<size_t> starts;
+    BuildDepthTiles(overlay, overlayW, overlayH, g_Map.m_w, g_Map.m_h, frames, grid);
+    for (const std::vector<WORD>& f : frames) {
+        starts.push_back(all.size());
+        all.insert(all.end(), f.begin(), f.end());
+    }
+    for (int cy = 0; cy < MAP_MAX; ++cy)
+        for (int cx = 0; cx < MAP_MAX; ++cx)           // 0xFFFF >= g_tilCount: nothing stamped
+            g_Map.m_tile[cx][cy] = (cx < g_Map.m_w && cy < g_Map.m_h) ? grid[(size_t)cy * g_Map.m_w + cx] : 0xFFFF;
     if (!all.empty()) {
         s_tilData = (BYTE*)malloc(all.size() * sizeof(WORD));
         if (!s_tilData) return false;
@@ -642,6 +724,7 @@ bool LoadLevel(int land, const std::string& saveName)
     else
         SowLog("LoadLevel: savegame %s not reconstructed", saveName.c_str());
     g_Map.FreeObjects();
+    SetGameTrees({});                                  // campaign maps have none
 
     bool ok = g_Map.LoadMap("data/levels/" + name + ".map");
     if (ok && g_lastLevel != land) {                   // gfx stay loaded for the same land
@@ -650,6 +733,7 @@ bool LoadLevel(int land, const std::string& saveName)
     }
     if (ok) {
         LevelInitPanels();                             // on the three panel records
+        Mods_GameLoad(nullptr);
     }
     SetFrameEvent();
     if (ok)

@@ -3,6 +3,9 @@
 #pragma once
 #include "UiWindow.h"
 #include "BinJson.h"
+#include "MapMask.h"
+#include "Renderer.h"
+#include "MapObjects.h"
 #include <cstdint>
 #include <map>
 
@@ -42,12 +45,15 @@ struct EditorLevel
     int cameraX = 0, cameraY = 0;                     // start camera (mapTiles cameraX / cameraY)
     std::vector<uint8_t> tiles;                       // MAPTILE_* bits, row by row
     std::vector<uint8_t> overlay;                     // OverlayW() * OverlayH(), 1 = units hidden
+    TreeLayer trees[kTreeSetCount];                   // see kTreeSets
+    std::vector<MapTree> bakedTrees;                  // trees baked into tiles and overlay, see EditorBakeTrees
     std::vector<EditorUnit> units;
     EditorTeam teams[2];                              // blue, green
     bool timeLimit = false;
     int  timeMinutes = 30;
     bool loseOnExpire = false;
     int  gameMode = 0;
+    bool neutralAdvancersDisabled = false;            // advancers (type 0x28) of the neutral team skipped
     int  revision = 0;                                // bumped when the terrain is replaced
     std::vector<BinJson> extraBlocks;                 // unknown level_data blocks, saved back as they were
 
@@ -57,6 +63,10 @@ struct EditorLevel
     uint8_t* Tile(int x, int y) { return (x >= 0 && y >= 0 && x < tilesW && y < tilesH) ? &tiles[y * tilesW + x] : nullptr; }
 };
 extern EditorLevel g_editorLevel;
+
+// Trees block the ground tile under their foot and their shape is painted into the overlay;
+// trees gone since the last call are cleared again
+void EditorBakeTrees(const std::vector<MapTree>& trees);
 
 // Placeable types grouped for the unit list. Mods: push_back own categories.
 struct EditorUnitCategory
@@ -120,13 +130,39 @@ public:
     virtual void OnMapInput(const EditorMapView&) {}   // mouse is over the map
 };
 
-// Window list. Mods: add windows in RegisterDefaultEditorWindows (LevelEditorWindows.cpp)
-// or call LevelEditor_AddWindow from their own code; the editor owns them.
+// Page that can paint a MapMask: call MaskGui from OnGui, the mask is then shown and painted on the map
+class CMaskEditorWindow : public CLevelEditorWindow
+{
+public:
+    using CLevelEditorWindow::CLevelEditorWindow;
+    bool ShowGrid() const override { return !m_mask; }
+    void OnClose() override;
+    void OnMapInput(const EditorMapView& v) override;
+    void OnMapDraw(const EditorMapView& v) override;
+
+protected:
+    void MaskGui(MapMask& mask, COLORREF color, bool show = true);   // brush widgets; color = preview on the map
+    bool MaskOnly() const { return m_maskOnly; }
+
+private:
+    void UpdatePreview();
+
+    MapMask* m_mask = nullptr;                        // set by MaskGui for the next frame
+    COLORREF m_color = 0;
+    Gfx::Texture* m_tex = nullptr;
+    unsigned m_texStamp = 0;                          // mask content in m_tex
+    int  m_radius = 64, m_strength = 100, m_soft = 50;
+    bool m_maskOnly = false, m_painting = false, m_show = true;
+    float m_lastX = 0, m_lastY = 0;
+};
+
+// Window list, the editor owns them. Code mods add theirs with ModHost::AddEditorPanel (Mod.h).
 void LevelEditor_AddWindow(CLevelEditorWindow* w);
 void RegisterDefaultEditorWindows();
 
 // Terrain picture
 bool LevelEditor_ImportMap(const char* path, std::string& error);
+void EditorResizeMap(EditorLevel& L, int tilesW, int tilesH);   // keeps what fits, drops units outside
 void LevelEditor_NewLevel();
 void LevelEditor_LevelLoaded();                       // after g_editorLevel was replaced
 
@@ -135,6 +171,13 @@ void EditorLevelToSowLevel(const EditorLevel& level, BinJson& out);
 bool EditorLevelFromSowLevel(const BinJson& in, EditorLevel& level, std::string& error);
 bool LevelEditor_SaveFile(const char* path, std::string& error);
 bool LevelEditor_LoadFile(const char* path, std::string& error);
+// Original format: path.edt plus .map .tmi .til .srf beside it. warning: exported, but with a limit hit
+bool LevelEditor_ExportOriginal(const std::string& path, std::string& error, std::string& warning);
+// Original format import: reads every .edt .map .srf .tmi .til next to path (same name) and
+// replaces only their parts (units/teams, colliders, terrain, depth overlay). found: extensions read
+bool LevelEditor_ImportOriginal(const std::string& path, std::string& error, std::string& found);
+// Reads a .sowlvl, or any of .edt .map .srf .tmi .til (then all five must exist and decode)
+bool LoadLevelAsSowLevel(const std::string& path, BinJson& out, std::string& error);
 // Open / save file dialog; filter as for OPENFILENAME ("Name\0*.ext\0")
 bool LevelEditor_PickFile(bool save, const char* filter, const char* defExt, std::string& path);
 

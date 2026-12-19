@@ -64,6 +64,8 @@ public:
     int   m_sparkX[MAX_SPARKS], m_sparkY[MAX_SPARKS], m_sparkF[MAX_SPARKS];
 };
 
+enum Blast { BLAST_NONE, BLAST_SMALL, BLAST_MEDIUM, BLAST_BIG, BLAST_HUGE };   // same as ModBlastSize
+
 class CEffect                                          // 0x50 bytes in the original
 {
 public:
@@ -80,11 +82,17 @@ public:
     std::vector<SowFrame> m_frames;                    // +0x20 CPtrArray
     int   m_type;                                      // +0x34
     int   m_frame;                                     // +0x38
+    Blast m_blast = BLAST_NONE;                        // for mods: it's an explosion
+    bool  m_glow = true;                               // shines when additive
+    int   m_sparks = 0;                                // > 0: that many dots flying away from the centre
+    unsigned m_seed = 0;
 };
 
 extern CProjectile* g_projectiles[3][MAX_PROJECTILES];
 extern int          g_projectileCount[3];
 extern std::vector<CEffect*> g_effects;
+extern int   g_advancerSparks;                         // for mods: sparks flying away from an advancer's hit, 0 = original picture
+extern float g_advancerSparkTime;                      // seconds they live
 
 // first free slot of the owner, then builds the flight path
 bool AddProjectile(CProjectile* p, int targetKind, int targetPlayer, int targetSlot);
@@ -101,8 +109,11 @@ int RingEnd(int r);
 // the smoke over a dead unit (0x1C-byte object, list)
 // 20 puffs (kind 0x16), one every 20 ticks after the first 5
 void SpawnWreckSmoke(int x, int y);
+void SmokingWrecks(std::vector<POINT>& out);           // where they burn now
 void UpdateWreckSmoke();                               // each, false -> removed
 void UpdateProjectiles(int player);                    // one owner's list
+// the unit in this slot is gone: its projectiles fly on but hit nothing
+void Projectiles_ForgetUnit(int player, int slot);
 void UpdateEffects();                                  // the effect list
 void DrawProjectiles();                                // passes, back buffer locked here
 void DrawSatLasers();                                  // for every projectile

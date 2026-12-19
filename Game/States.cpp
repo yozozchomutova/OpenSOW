@@ -145,6 +145,8 @@ static bool KeyPressed(BYTE dik) { return (g_keys[dik] & 0x80) != 0; }
 void RunStateHandler(int state)
 {
     Net::Poll();                                       // lobby + game traffic, every state
+    InGame_StepBehindMenu(state);
+    if (GetGameState() != state) return;               // won or lost meanwhile
     switch (state)
     {
     case 3:     // LoadingScreen: loads adapting.srf + all unit sprites, then menu
@@ -209,10 +211,6 @@ void RunStateHandler(int state)
         break;
     case 13:    // save screen from the ESC menu - see SaveLoad.cpp
         SaveLoad_StateHandler(false);
-        break;
-
-    case 15:    // pause, P resumes - see InGameUI.cpp
-        Pause_StateHandler();
         break;
 
     case 26:    // briefing opened in game with F2, returns to state 7

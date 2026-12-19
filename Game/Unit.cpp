@@ -4,6 +4,7 @@
 // aim / rotate target search fire
 // graphics draw muzzle flash
 #include "Unit.h"
+#include "Renderer.h"
 #include "PlayerInput.h"
 #include "SowGlobals.h"
 #include "LoadingScreen.h"
@@ -17,6 +18,8 @@
 #include "ComputerPlayer.h"
 #include "Aircraft.h"
 #include "SpriteFont.h"
+#include "MapObjects.h"
+#include <climits>
 #include <math.h>
 #include <vector>
 #include <utility>
@@ -581,6 +584,10 @@ void CMobileUnit::GfxStep()
 // ===========================================================================
 bool CMobileUnit::Update()
 {
+    for (int t = 0; t < g_ticks && (m_smoothX || m_smoothY); ++t) {     // glide to the real position
+        m_smoothX *= 0.9f;  m_smoothY *= 0.9f;
+        if (fabsf(m_smoothX) < 1 && fabsf(m_smoothY) < 1) m_smoothX = m_smoothY = 0;
+    }
     // the NAB (0x2E) blows itself up (+0x34 = 0) as soon as its
     // attack target (+0x7C) holds one of the 3 x 3 cells around it in the
     // position grid (body +0x154 = 1 every tick, not reconstructed)
@@ -616,6 +623,7 @@ bool CMobileUnit::Update()
             if (--m_blinkCount <= 0) m_blinkOn = false;
         }
     if (m_hitTimer > 0) m_hitTimer -= g_ticks;
+    if (m_hp <= 0 && g_remoteSim && !m_netKill && !m_dead) m_hp = 1;    // only the server kills
     if (m_hp <= 0) ReleaseCells(this);
     if (m_type >= 0x6D && m_type <= 0x71) {            // NOT original: the sentry's destroy path
         CBuilding* b = TurretParent(this);             // isn't decoded; its turret goes with it
@@ -644,7 +652,7 @@ bool CMobileUnit::Update()
             // NOT original: a failed search waits (m_chaseWait) instead of running every tick
             if (!m_cmds.empty()) CommandStep();        // NOT original: the player's command list
             if (m_chaseWait > 0) --m_chaseWait;
-            else if (m_attack.kind && !m_order) ChaseAttackTarget();
+            else if (m_attack.kind && !m_order && !g_remoteSim) ChaseAttackTarget();   // client: moves come from the server
             if (m_type == 0x28) EngineerStep();
             s_air = m_airborne;                        // the air grids for aircraft
             BodyStep();
@@ -1254,7 +1262,7 @@ void CMobileUnit::BodyStep()
             if (m_waitTimer > 0) { --m_waitTimer; break; }                   // NOT original: stalled, see NextCell
             if (--m_repathTimer < 0) {
                 m_repathTimer = 6;
-                if (m_attack.kind) {
+                if (m_attack.kind && !g_remoteSim) {
                     const bool air = s_air;
                     s_air = false;
                     ChaseAttackTarget();
@@ -1343,6 +1351,7 @@ bool CMobileUnit::Die()
         const int ey = RandN(30) + h + m_y - 15;
         e->Init(RandN(30) + m_x - 15, ey, 3, g_spr_e_unit2, 0, 0x1D, 1, true);
         e->m_type = 6;
+        e->m_blast = BLAST_MEDIUM;
         if (adv) AddAirEffect(e);
         else     AddEffect(e);
     };
@@ -1422,6 +1431,46 @@ static void ReleaseCells(const CMobileUnit* u)
     if (res[a] == (DWORD)u->m_id) res[a] = 0;
 }
 
+void CMobileUnit::SmoothFrom(int drawnX, int drawnY)
+{
+    m_smoothX = (float)(drawnX - m_x);
+    m_smoothY = (float)(drawnY - m_y);
+    const float limit = 10 * 32;                       // too far to glide
+    if (fabsf(m_smoothX) > limit || fabsf(m_smoothY) > limit) m_smoothX = m_smoothY = 0;
+}
+
+// the server's position; the current order goes on from there
+void CMobileUnit::NetPlace(int x, int y, int nextCx, int nextCy)
+{
+    if (!m_hasBody || m_dead) return;
+    const int drawnX = DrawX(), drawnY = DrawY();
+    ReleaseCells(this);
+    m_x = x;  m_y = y;
+    m_cx = x >> 5;  m_cy = y >> 5;
+    if (m_order == 2) { nextCx = m_targetX >> 5;  nextCy = m_targetY >> 5; }
+    m_nextCx = nextCx;  m_nextCy = nextCy;
+    DWORD& pos = (m_airborne ? g_gridAir0 : g_gridGround1)[Cell(m_cx, m_cy)];
+    DWORD& res = (m_airborne ? g_gridAir1 : g_gridGround2)[Cell(nextCx, nextCy)];
+    if (!pos) pos = m_id;
+    if (!res) res = m_id;
+    m_path.clear();
+    m_line.clear();
+    m_repathTimer = m_waitTimer = 0;
+    if (m_order == 2) BuildLine(m_line, x, y, m_targetX, m_targetY);
+    else if (m_order) BuildLine(m_line, x, y, nextCx * 32 + 16, nextCy * 32 + 16);
+    SmoothFrom(drawnX, drawnY);
+}
+
+// the server's order: 0 none, 1 move, 2 drive straight
+void CMobileUnit::NetOrder(int order, int x, int y, bool reverse)
+{
+    if (!m_hasBody || m_dead) return;
+    if (order == 0) ClearOrder();
+    else if (order == 2) OrderDriveOut(x, y);
+    else OrderMove(x, y);
+    m_reverse = order && reverse;
+}
+
 // ===========================================================================
 // selection tests
 // ===========================================================================
@@ -1430,7 +1479,7 @@ bool CMobileUnit::HitTest(int x, int y) const
     if (m_dead || (m_type >= 0x6D && m_type <= 0x71)) return false;
     // rectangle +0x1C/+0x20 (-16, -16), +0x24 (32) x +0x28 (30), moved up by the
     // flying height +0x88 (-64 at Init) for aircraft (+0x4B)
-    int l = m_x - 16, t = m_y - 16 + (m_airborne ? AIR_HEIGHT : 0);
+    int l = DrawX() - 16, t = DrawY() - 16 + (m_airborne ? AIR_HEIGHT : 0);
     return x > l && x < l + 32 && y > t && y < t + 30;
 }
 
@@ -1441,7 +1490,7 @@ bool CMobileUnit::BoxTest(int x0, int y0, int x1, int y1) const
     if (m_dead || m_airborne || (m_type >= 0x6D && m_type <= 0x71)) return false;
     if (x0 > x1) std::swap(x0, x1);
     if (y0 > y1) std::swap(y0, y1);
-    int l = m_x - 16, t = m_y - 16;
+    int l = DrawX() - 16, t = DrawY() - 16;
     int ox = min(x1, l + 32) - max(x0, l), oy = min(y1, t + 30) - max(y0, t);
     return ox >= 32 / 3 && oy >= 30 / 3;
 }
@@ -1492,6 +1541,30 @@ void DrawHpBar16(int maxHp, int hp, int scale, int worldX, int worldY,
         FillRect16(x0 + 1, sy, x0 + 1 + filled, sy + 1, rowColor[row], bits, pitch);
         FillRect16(x0 + 1 + filled, sy, x0 + 1 + width, sy + 1, 0x66, bits, pitch);
     }
+}
+
+// NOT original: damage share bar under a neutral building's HP bar (leader left, other team darkened)
+static void DrawDamageBar16(const CBuilding* b, int worldX, int worldY, WORD* bits, int pitch)
+{
+    if (b->m_maxHp <= 0 || b->m_78 <= 0) return;
+    const int width = b->m_maxHp / b->m_78;
+    if (width <= 0) return;
+    const int x0 = worldX - g_scrollX - width / 2;
+    const int y0 = worldY - g_scrollY + 5;               // glued under the HP bar
+    const int h = 2;
+    const int w = width;
+
+    auto share = [&](int dmg) { return max(0, min(w, dmg * w / b->m_maxHp)); };
+    const int blue = share(b->m_damageBy[0]), green = share(b->m_damageBy[1]);
+    const WORD cBlue = HealthColor16(60, 140, 255), cGreen = HealthColor16(60, 230, 60);
+    const WORD dBlue = HealthColor16(30, 70, 128), dGreen = HealthColor16(30, 115, 30);
+
+    FillRect16(x0 - 1, y0, x0 + w + 1, y0 + h, HealthColor16(9, 9, 9), bits, pitch);
+    const bool greenLeads = green >= blue;
+    const int lead = greenLeads ? green : blue, back = greenLeads ? blue : green;
+    const int backEnd = min(w, lead + back);
+    FillRect16(x0, y0, x0 + lead, y0 + h, greenLeads ? cGreen : cBlue, bits, pitch);
+    FillRect16(x0 + lead, y0, x0 + backEnd, y0 + h, greenLeads ? dBlue : dGreen, bits, pitch);
 }
 
 // NOT original: a debug pixel-line plot clipped to the screen, used below for
@@ -1624,8 +1697,8 @@ void DrawHealthBars(int player)
             if (!u || u->m_dead || !u->m_selected[player]) continue;
             // y + bar offset +0x64 (-25 ground, -23 aircraft,
             // ) + for aircraft the bob table [+0x84] + height +0x88
-            const int barY = u->m_y + (u->m_airborne ? -23 + AIR_HEIGHT + AirBob(u->m_bob) : -25);
-            DrawHpBar16(u->m_maxHp, u->m_hp, u->m_hpBarScale, u->m_x, barY, bits, pitch);
+            const int barY = u->DrawY() + (u->m_airborne ? -23 + AIR_HEIGHT + AirBob(u->m_bob) : -25);
+            DrawHpBar16(u->m_maxHp, u->m_hp, u->m_hpBarScale, u->DrawX(), barY, bits, pitch);
             DrawUnitDebugOverlay(u, bits, pitch);           // NOT original: debug path/target overlay
         }
     // every player's buildings; the bar shows
@@ -1648,8 +1721,10 @@ void DrawHealthBars(int player)
         // +0x120 is cy * 32 (CBuilding::Update); passes it
         // straight to (selected) / (hovered)
         const int y = b->m_cy * MAP_CELL;
-        if (!b->m_building)                            // NOT original: no bar while under construction
+        if (!b->m_building) {                          // NOT original: no bar while under construction
             DrawHpBar16(b->m_maxHp, b->m_hp, b->m_78, x, y, bits, pitch);
+            if (b->m_player == 2) DrawDamageBar16(b, x, y, bits, pitch);
+        }
         // satellite protection (+0x114, .edt r14: advancers over the
         // building get shot by the satellite laser) - satelite_protection[0]
         // at (centre x, +0x120 - 9), just above the bar (no depth)
@@ -1670,16 +1745,32 @@ void DrawHealthBars(int player)
 //  The original draws with the depth test (the building masks hide
 //  the gun behind them) and adds the frame again when highlighted.
 // ===========================================================================
+void CMobileUnit::Turn::See(int now)
+{
+    if (now == dir) return;
+    from = dir;  dir = now;  start = g_clockTotal;
+}
+
+int CMobileUnit::Turn::Ticks() const { return g_clockTotal - start; }
+
 void CMobileUnit::Draw(WORD* bits, int pitch)
 {
     if (m_dead || !m_hasGfx) return;
     int seg = m_firing ? m_seq[m_seqIdx].seg : m_gfxSeg;
     int f = m_gfxFramesPerSeg * seg + m_gfxDir;
     if (f < 0 || f >= 150) return;
-    SowFrame frame = (m_player == 0 ? g_unitBlue : g_unitGreen)[m_gfxKind][f];
-    DrawSpriteUnit(m_x + m_gfxOffX, m_y + m_gfxOffY, frame, bits, pitch);
+    const SowFrame* frames = (m_player == 0 ? g_unitBlue : g_unitGreen)[m_gfxKind];
+    SowFrame frame = frames[f];
+    m_gfxTurn.See(m_gfxDir);
+    if (!m_firing && m_gfxTurn.from >= 0)
+        frame = FrameAfter(frames[f - m_gfxDir + m_gfxTurn.from], frame, m_gfxTurn.Ticks(), m_rotDelay);
+    // NOT original: turret shadow; recoil frames without their own use the first segment's
+    SowFrame shadow = g_unitShadow[m_gfxKind][f];
+    if (!shadow) shadow = g_unitShadow[m_gfxKind][m_gfxDir];
+    DrawSpriteShadowDepth(DrawX() + m_gfxOffX, DrawY() + m_gfxOffY, shadow, bits, pitch);
+    DrawSpriteUnit(DrawX() + m_gfxOffX, DrawY() + m_gfxOffY, frame, bits, pitch);
     if (m_blinkOn && m_blinkPhase)                     // highlight: the frame added again
-        DrawSpriteAdd(m_x + m_gfxOffX, m_y + m_gfxOffY, true, frame, bits, pitch);
+        DrawSpriteAdd(DrawX() + m_gfxOffX, DrawY() + m_gfxOffY, true, frame, bits, pitch);
 }
 
 // ===========================================================================
@@ -1702,7 +1793,7 @@ void CMobileUnit::DrawBody(WORD* bits, int pitch)
     if (m_dead && m_wreck && m_hasBody && (unsigned)m_bodyKind < CH_KINDS && (unsigned)m_bodyDir < 40) {
         // with +0x2C: the burnt hull of the direction +0x30
         // _bluesmoke.sha and _bluesmoke / _grensmoke
-        const int x = m_x, y = m_y + m_bodyOffY;
+        const int x = DrawX(), y = DrawY() + m_bodyOffY;
         if (g_chSmokeShadow[m_bodyKind][m_bodyDir])
             DrawSpriteShadowDepth(x, y, g_chSmokeShadow[m_bodyKind][m_bodyDir], bits, pitch);
         DrawSpriteUnit(x, y, (m_player == 0 ? g_chBlueSmoke : g_chGreenSmoke)[m_bodyKind][m_bodyDir], bits, pitch);
@@ -1711,10 +1802,14 @@ void CMobileUnit::DrawBody(WORD* bits, int pitch)
     if (m_dead || !m_hasBody || (unsigned)m_bodyKind >= CH_KINDS) return;
     int f = BodyFrame(this);
     if (f < 0 || f >= 200) return;
-    int x = m_x, y = m_y + m_bodyOffY;                 // +0x28 = 0 / +0x2C
+    int x = DrawX(), y = DrawY() + m_bodyOffY;         // +0x28 = 0 / +0x2C
     if (g_chBlueShadow[m_bodyKind][f])
         DrawSpriteShadowDepth(x, y, g_chBlueShadow[m_bodyKind][f], bits, pitch);
-    SowFrame frame = (m_player == 0 ? g_chBlue : g_chGreen)[m_bodyKind][f];
+    const SowFrame* frames = (m_player == 0 ? g_chBlue : g_chGreen)[m_bodyKind];
+    SowFrame frame = frames[f];
+    m_bodyTurn.See(m_bodyDir);
+    if (m_type != 0x28 && m_bodyTurn.from >= 0)
+        frame = FrameAfter(frames[f - m_bodyDir + m_bodyTurn.from], frame, m_bodyTurn.Ticks(), m_bodyRotDelay + 1);
     DrawSpriteUnit(x, y, frame, bits, pitch);
     if (m_blinkOn && m_blinkPhase)                     // NOT verified: the chassis highlighted as the gun
         DrawSpriteAdd(x, y, true, frame, bits, pitch);
@@ -1727,7 +1822,7 @@ void CMobileUnit::DrawAirShadow(WORD* bits, int pitch)
     if (m_dead || !m_hasBody || (unsigned)m_bodyKind >= CH_KINDS) return;
     int f = BodyFrame(this);
     if (f < 0 || f >= 200 || !g_chBlueShadow[m_bodyKind][f]) return;
-    DrawSpriteShadow(m_x, m_y + m_bodyOffY, g_chBlueShadow[m_bodyKind][f], bits, pitch, false);
+    DrawSpriteShadow(DrawX(), DrawY() + m_bodyOffY, g_chBlueShadow[m_bodyKind][f], bits, pitch, false);
 }
 
 // the aircraft's body at y + bob [+0x84]
@@ -1739,7 +1834,7 @@ void CMobileUnit::DrawAirBody(WORD* bits, int pitch)
     if (m_dead || !m_hasBody || (unsigned)m_bodyKind >= CH_KINDS) return;
     int f = BodyFrame(this);
     if (f < 0 || f >= 200) return;
-    int x = m_x, y = m_y + AirBob(m_bob) + AIR_HEIGHT + m_bodyOffY;
+    int x = DrawX(), y = DrawY() + AirBob(m_bob) + AIR_HEIGHT + m_bodyOffY;
     SowFrame frame = (m_player == 0 ? g_chBlue : g_chGreen)[m_bodyKind][f];
     DrawSprite(x, y, false, frame, bits, pitch);
     if (m_blinkOn && m_blinkPhase)
@@ -1765,7 +1860,14 @@ void CMobileUnit::DrawFlash(WORD* bits, int pitch)
     if (flash < 0) return;
     int f = flash * m_gfxFramesPerSeg + m_gfxDir;
     if (f < 0 || f >= 164) return;
-    DrawSpriteAdd(m_x + m_gfxOffX, m_y + m_gfxOffY, false, g_unitFire[m_gfxFire][f], bits, pitch);
+    SowFrame frame = g_unitFire[m_gfxFire][f];
+    if (InbetweensFor(frame, m_player)) {
+        const int next = m_seqIdx + 1 < m_seqCount ? m_seq[m_seqIdx + 1].flash : -1;
+        SowFrame to = next < 0 ? NULL : g_unitFire[m_gfxFire][next * m_gfxFramesPerSeg + m_gfxDir];
+        frame = FrameBefore(frame, to, m_stepDelay - m_stepTimer, m_stepDelay + 1);
+    }
+    Gfx::GlowScope glow;
+    DrawSpriteAdd(DrawX() + m_gfxOffX, DrawY() + m_gfxOffY, false, frame, bits, pitch);
 }
 
 // ---------------------------------------------------------------------------
@@ -1939,16 +2041,25 @@ void CMobileUnit::OrderAttack(const Target& t, bool force, bool sticky)
 //  first empty slot below the count, else a new one (at most 1000).
 //  Counts per player + player * 0x80 + 0x0C: factory releases only.
 // ===========================================================================
+static CMobileUnit* NewUnit(int player, int slot, int cx, int cy, int type);
 CMobileUnit* CreateUnitObject(int cx, int cy, int player, int type)
 {
+    if (g_remoteSim) return NULL;
     if (cx < 0 || cy < 0 || (unsigned)player >= 3) return NULL;
     int slot = 0;
     while (slot < g_unitCount[player] && g_units[player][slot]) ++slot;
     if (slot >= MAX_UNITS) return NULL;
+    return NewUnit(player, slot, cx, cy, type);
+}
+
+static CMobileUnit* NewUnit(int player, int slot, int cx, int cy, int type)
+{
+    static unsigned s_serial;
     CMobileUnit* u = new CMobileUnit;                              // operator new(0xA0)
     if (!u->Init(cx, cy, player, type)) { delete u; return NULL; }
+    u->m_serial = ++s_serial;
     g_units[player][slot] = u;
-    if (slot == g_unitCount[player]) g_unitCount[player]++;
+    if (slot >= g_unitCount[player]) g_unitCount[player] = slot + 1;
     u->m_id = player * MAX_UNITS + slot + 1;           // NOT original id scheme
     if (u->m_hasBody && cx < MAP_MAX && cy < MAP_MAX) {
         // position / reservation; aircraft
@@ -2000,6 +2111,45 @@ void PrepareUnitStep()
     BuildBlockMap();                                   // NOT original, for the path search
 }
 
+// NOT original: slots are reused, so nothing may keep pointing at a removed unit's slot
+static void ForgetUnitSlot(int player, int slot)
+{
+    auto forget = [player, slot](CMobileUnit::Target& t) {
+        if (t.kind == 1 && t.player == player && t.slot == slot) t.kind = 0;
+    };
+    for (int p = 0; p < 3; ++p)
+        for (int i = 0; i < g_unitCount[p] && i < MAX_UNITS; ++i)
+            if (CMobileUnit* u = g_units[p][i]) {
+                forget(u->m_target);
+                forget(u->m_attack);
+                for (CMobileUnit::Command& c : u->m_cmds)
+                    if (c.type == CMobileUnit::CMD_ATTACK) forget(c.target);
+            }
+    Projectiles_ForgetUnit(player, slot);
+    const int id = player * MAX_UNITS + slot + 1;
+    for (int i = 0; i < g_buildingCount[player]; ++i)
+        if (CBuilding* b = GetBuilding(player, i))
+            if (b->m_advancer == id) b->m_advancer = 0;
+}
+
+static void RemoveUnit(int p, int slot)
+{
+    CMobileUnit* u = g_units[p][slot];
+    NoteAdvancerGone(u);
+    UnitGroups_Forget(u);                              // NOT original
+    delete u;
+    g_units[p][slot] = NULL;
+    ForgetUnitSlot(p, slot);
+}
+
+CMobileUnit* SpawnUnitAt(int player, int slot, int type, int x, int y)
+{
+    if (g_units[player][slot]) { ReleaseCells(g_units[player][slot]); RemoveUnit(player, slot); }
+    CMobileUnit* u = NewUnit(player, slot, x >> 5, y >> 5, type);
+    if (u) { u->m_x = u->m_targetX = x;  u->m_y = u->m_targetY = y; }
+    return u;
+}
+
 void UpdateUnits(int p)
 {
     if ((unsigned)p >= 3) return;
@@ -2007,10 +2157,7 @@ void UpdateUnits(int p)
         CMobileUnit* u = g_units[p][i];
         if (u && !u->Update()) {
             ++g_playerStats[p][STAT_UNITS_LOST];       // [ + p*0x80]
-            NoteAdvancerGone(u);
-            UnitGroups_Forget(u);                      // NOT original
-            delete u;
-            g_units[p][i] = NULL;
+            RemoveUnit(p, i);
         }
     }
 }
@@ -2044,7 +2191,7 @@ static void BuildDrawList(bool air)
             if (CMobileUnit* u = g_units[p][i])
                 if (u->m_airborne == air) s_drawList.push_back(u);
     std::stable_sort(s_drawList.begin(), s_drawList.end(),
-        [](const CMobileUnit* a, const CMobileUnit* b) { return (unsigned)a->m_y < (unsigned)b->m_y; });
+        [](const CMobileUnit* a, const CMobileUnit* b) { return (unsigned)a->DrawY() < (unsigned)b->DrawY(); });
 }
 
 void DrawUnits()
@@ -2052,9 +2199,16 @@ void DrawUnits()
     ScreenLock sc;
     if (!sc.ok) return;
     BuildDrawList(false);
-    for (CMobileUnit* u : s_drawList) u->DrawBody(sc.bits, sc.pitch);    // bodies
-    for (CMobileUnit* u : s_drawList) u->Draw(sc.bits, sc.pitch);        // guns
-    for (CMobileUnit* u : s_drawList) u->DrawFlash(sc.bits, sc.pitch);   // muzzle flash
+    // trees stand between the units: one group of units per gap between visible trees
+    for (size_t i = 0, end; i < s_drawList.size(); i = end) {
+        DrawTreesBehind(s_drawList[i]->DrawY());
+        const int tree = NextTreeY();
+        for (end = i + 1; end < s_drawList.size() && s_drawList[end]->DrawY() <= tree; ++end) {}
+        for (size_t k = i; k < end; ++k) s_drawList[k]->DrawBody(sc.bits, sc.pitch);    // bodies
+        for (size_t k = i; k < end; ++k) s_drawList[k]->Draw(sc.bits, sc.pitch);        // guns
+        for (size_t k = i; k < end; ++k) s_drawList[k]->DrawFlash(sc.bits, sc.pitch);   // muzzle flash
+    }
+    DrawTreesBehind(INT_MAX);
 }
 
 // shadows after the aircraft / cloud shadows, and
@@ -2099,7 +2253,7 @@ void CMobileUnit::EngineerOrder(CBuilding* b, int action, bool feedback)
 
 // the building (alive or ruin) whose footprint holds the cell: the id the
 // original reads from the stamp grid
-static CBuilding* BuildingOnCell(int cx, int cy)
+CBuilding* BuildingOnCell(int cx, int cy)
 {
     for (int p = 0; p < MAX_PLAYERS; ++p)
         for (int i = 0; i < g_buildingCount[p]; ++i) {

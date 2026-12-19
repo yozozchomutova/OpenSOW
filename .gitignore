@@ -37,6 +37,10 @@ ipch/
 *.log
 *.tlog
 
+# Mods
+Mods/
+SpriteSameScaler/
+
 /Decompiled/
 CLAUDE.md
 

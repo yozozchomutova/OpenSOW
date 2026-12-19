@@ -14,6 +14,7 @@
 #include "OpenSOWApp.h"
 #include "TextUi.h"
 #include "KeyBindings.h"
+#include "LevelMap.h"
 
 COptions g_Options;
 
@@ -30,20 +31,20 @@ enum Row {
     R_RADAR, R_SHAKES, R_CLOUDS,
     R_SFX, R_SFX_VOL, R_VOICE, R_VOICE_VOL, R_MUSIC, R_MUSIC_VOL,
     R_KEYSCROLL, R_MOUSESCROLL, R_HWCURSOR,
-    R_ADVANCER_IDLE, R_UI_LAYOUT, R_PAUSE_MINIMIZED, R_RESOLUTION, R_DISPLAY_MODE, R_VSYNC,
+    R_ADVANCER_IDLE, R_UI_LAYOUT, R_PAUSE_MINIMIZED, R_ZOOM, R_RESOLUTION, R_DISPLAY_MODE, R_VSYNC,
     NUM_ROWS
 };
 static const char* const kRowLabel[NUM_ROWS] = {
     "Radar", "Screen shakes", "Clouds",
     "Sound effects", "Effects volume", "Voice", "Voice volume", "Music", "Music volume",
     "Keyboard scroll speed", "Mouse scroll speed", "Hardware cursor",
-    "Advancer idle announcement", "UI Layout", "Pause when minimalised",
+    "Advancer idle announcement", "UI Layout", "Pause when minimalised", "Zoom enabled",
     "Resolution", "Display mode", "VSync",
 };
 static bool IsToggle(int r)
 {
     return r == R_RADAR || r == R_SFX || r == R_VOICE || r == R_MUSIC ||
-           r == R_VSYNC || r == R_HWCURSOR || r == R_UI_LAYOUT || r == R_PAUSE_MINIMIZED;
+           r == R_VSYNC || r == R_HWCURSOR || r == R_UI_LAYOUT || r == R_PAUSE_MINIMIZED || r == R_ZOOM;
 }
 
 // ---- hover ids ----
@@ -142,6 +143,7 @@ static void RowValue(int r, char* buf)
                           else sprintf(buf, "%d s", g_advancerIdleSec); break;
     case R_UI_LAYOUT:    strcpy(buf, g_uiLayout == UI_LAYOUT_CZECH ? "Czech" : "English"); break;
     case R_PAUSE_MINIMIZED: onOff(g_pauseWhenMinimized); break;
+    case R_ZOOM:         onOff(g_zoomEnabled); break;
     case R_RESOLUTION:   sprintf(buf, "%d x %d", g_resList[g_displayRes].w, g_resList[g_displayRes].h); break;
     case R_DISPLAY_MODE: strcpy(buf, Display_ModeName(g_displayMode)); break;
     default:             buf[0] = 0;
@@ -169,6 +171,7 @@ static void ChangeRow(int r, int dir)
     case R_ADVANCER_IDLE: g_advancerIdleSec = max((int)ADVANCER_IDLE_MIN, min((int)ADVANCER_IDLE_OFF, g_advancerIdleSec + dir)); break;
     case R_UI_LAYOUT:   g_uiLayout = g_uiLayout == UI_LAYOUT_CZECH ? UI_LAYOUT_ENGLISH : UI_LAYOUT_CZECH; break;
     case R_PAUSE_MINIMIZED: g_pauseWhenMinimized = !g_pauseWhenMinimized; break;
+    case R_ZOOM:        g_zoomEnabled = !g_zoomEnabled; break;
     case R_RESOLUTION:  g_displayRes = max(0, min(g_numRes - 1, g_displayRes + dir)); break;
     case R_DISPLAY_MODE: g_displayMode = (g_displayMode + DM_COUNT + dir) % DM_COUNT; break;
     }

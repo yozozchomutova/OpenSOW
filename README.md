@@ -72,8 +72,8 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 | Multi-language support | 20% | Only czech (CD) and English (Steam) |
 | Online repository for levels | ❌ | |
 | Online repository for mods | ❌ | |
-| Internal level editor | 90% | Works, some polishing would be great |
-| .edt v2 | 95% | Works for singleplayer, multiplayer and holds all required level data (except videos) |
+| Internal level editor | ✅ | Works, some polishing would be great |
+| .edt v2 | ✅ | Works for singleplayer, multiplayer and holds all required level data (except videos) |
 
 # Hardcoded rulesets by level
 | Level | Rulesets |
@@ -89,11 +89,9 @@ Quick summary: Core gameplay mechanics are fully working, there are just UI diff
 <i>All of this is in MissionLogic.cpp unless a different file is linked. The convoy order blocks are in Unit.cpp:1882 and PlayerInput.cpp:284, and the units-only AI targeting is in ComputerPlayer.cpp:589.</i>
 
 # Building code
-Code gets released after refactor and cleaning the most of messy code.
 Requirements:
 - Visual Studio 2022
 - Windows SDK 10.0
-- Visual studio installer -> Desktop development with C++, Game development with C++ (DirectX 11)
 
 ## Contributing
 Contributions welcomed. Keep in mind that project focuses on minor improvements. If you have new unit/tower/building/anything gameplay related idea, you might want to check [Modding section](#modding-api) instead. Also ask/DM me on discord if you want to contribute, maybe someone is already working on the same thing.
@@ -108,6 +106,8 @@ Assets like Textures/Sounds/Levels can be already changed.
 API is library with set of functions, allowing you to modify game logic.<br>
 Every code mod inherits the `Mod` class from [Mod.h](Game/Mod.h). Start with [ExampleMod](Mods/ExampleMod) or [MeteorStorm](Mods/MeteorStorm).
 
+### **Below notes are from AI, I'll rewrite it someday**
+
 What a mod can do now (all of it is described in `Mod.h`):
 - run code every game tick and frame, draw text
 - add its own page to the level editor (`AddEditorPanel`)
@@ -119,7 +119,7 @@ What a mod can do now (all of it is described in `Mod.h`):
 - see what happens on the map: explosions, fires, buildings (`GetBlast`, `GetFire`, `GetBuilding`)
 - store its own data in `.sowlvl` levels (`OnEditorSave`, `OnEditorLoad`, `OnGameLoad`)
 
-### How to make a code mod
+How to make a code mod
 You don't need to build the game. You need [CMake](https://cmake.org/download/) and a C++ compiler (Windows: Visual Studio with "Desktop development with C++").
 1. Copy the folder `Mods/ExampleMod` anywhere and rename it.
 2. Change `MOD_NAME` in `CMakeLists.txt`, and `ds_name` + `dll_name` in `dataset/dataset.json` (`dll_name` = `MOD_NAME` + `.dll`).
